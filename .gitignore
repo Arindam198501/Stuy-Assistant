@@ -1,0 +1,27 @@
+# Secrets
+.env
+
+# Recorded sessions (can be large)
+sessions/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# AI prompt chat history + runtime log
+ai_chat.json
+app.log
+
+# Build artifacts (PyInstaller)
+build/
+dist/
+*.zip
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

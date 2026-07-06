@@ -1,0 +1,42 @@
+# --- Core GUI ---
+PyQt6>=6.6
+
+# --- Config / secrets ---
+python-dotenv>=1.0
+PyYAML>=6.0
+
+# --- Screen / OCR ---
+mss>=9.0                 # fast cross-platform screen grabbing for OCR frames
+pytesseract>=0.3.10      # wrapper around the Tesseract OCR binary
+Pillow>=10.0
+imagehash>=4.3           # perceptual hashing for slide-change detection
+
+# --- Transcription (default engine: local Whisper via faster-whisper) ---
+faster-whisper>=1.0      # CTranslate2 backend — fast enough for live use on CPU
+# openai-whisper>=20231117  # original torch backend (engine: "openai_whisper")
+# Optional swappable engines (uncomment if you use them):
+# deepgram-sdk>=3.0
+# assemblyai>=0.20
+
+# --- Optional speaker diarization (heavy, opt-in) ---
+# pyannote.audio>=3.1
+
+# --- LLM summarization providers (install only what you use) ---
+openai>=1.30             # also used for the OpenAI-compatible Ollama endpoint
+anthropic>=0.34
+
+# --- System audio capture (WASAPI loopback on Windows, no cable needed) ---
+soundcard>=0.4.4
+
+# --- Mic mute control (Windows device-level mute) ---
+pycaw>=20240210
+
+# --- Hotkeys ---
+pynput>=1.7
+
+# --- Export ---
+fpdf2>=2.7               # pure-python PDF generation, no native deps
+markdown>=3.5            # markdown -> html for the PDF renderer (optional path)
+
+# NOTE: ffmpeg and the Tesseract OCR engine are *external binaries*.
+# See README.md for installation instructions per OS.

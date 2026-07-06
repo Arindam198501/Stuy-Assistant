@@ -1,0 +1,44 @@
+app:
+  sessions_dir: ./sessions
+  theme: dark
+  default_export_dir: ''
+recording:
+  capture: screen
+  region:
+    x: 0
+    y: 0
+    width: 1920
+    height: 1080
+  fps: 15
+  mic_device: Microphone Array (Realtek(R) Audio)
+  system_audio_capture: loopback
+  system_audio_device: CABLE Output (VB-Audio Virtual Cable)
+  mic_enabled: false
+transcription:
+  engine: whisper
+  language: en
+  whisper:
+    model: base
+  diarization:
+    enabled: false
+  live_enabled: true
+  live_segment_seconds: 5
+ocr:
+  enabled: true
+  sample_interval: 4
+  slide_change_threshold: 18
+  auto_slide_markers: false
+  min_slide_marker_gap: 20
+  language: eng
+llm:
+  provider: ollama
+  openai:
+    model: gpt-4o
+  anthropic:
+    model: claude-opus-4-8
+  ollama:
+    model: llama3.2
+  temperature: 0.3
+hotkeys:
+  marker: ctrl+m
+  stop_recording: ctrl+shift+s

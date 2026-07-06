@@ -1,0 +1,176 @@
+# Study Assistant
+
+A local-first desktop app that records your screen + audio during live video
+calls (Zoom, Google Meet, Microsoft Teams), then transcribes the session and
+turns it into structured study notes and an AI summary you can export to
+Markdown or PDF.
+
+Everything stays on your machine: recordings, transcripts, notes and summaries
+are written to per-session folders under `sessions/`. The only data that ever
+leaves your computer is the transcript text you choose to send to a cloud LLM
+for the summary — and you can avoid even that by using a local model via Ollama.
+
+---
+
+## Features
+
+- **Screen + audio recording** — full screen or a region, mic + system audio, to MP4 (via ffmpeg).
+- **Floating recording indicator** — a small draggable always-on-top red-dot + timer pill.
+- **Transcription** — local **Whisper** by default; **Deepgram** / **AssemblyAI** swappable in `config.yaml`. Optional **live (streaming) transcription** shows the transcript in the feed while the call is still running.
+- **Speaker diarization** — built-in for Deepgram/AssemblyAI; optional **pyannote** for Whisper.
+- **Timestamp markers** — global hotkey (default `Ctrl+M`) drops a marker without leaving the call; slide changes are auto-detected and marked.
+- **Auto note-taking** — key points, definitions, action items, questions, and on-screen code/formulas (via Tesseract OCR).
+- **AI summary** — overview, section-by-section breakdown tied to timestamps, key concepts, action items, follow-up questions. Editable and re-generatable.
+- **Export** — styled PDF and clean Markdown (Notion/Obsidian-friendly), including the recording file path.
+- **Dark mode** + Settings panel for engines, providers, hotkeys and export folder.
+
+---
+
+## Tech stack
+
+Python 3.10+ · PyQt6 · ffmpeg · OpenAI Whisper · Tesseract OCR (pytesseract) ·
+OpenAI / Anthropic / Ollama for summaries · pynput · fpdf2.
+
+```
+study-assistant/
+├── run.py                    # entry point
+├── config.yaml               # swappable engines/providers + hotkeys
+├── config.example.env        # all required env vars (copy to .env)
+├── requirements.txt
+└── studyassistant/
+    ├── config.py             # loads .env + config.yaml
+    ├── core/                 # recorder, transcriber, ocr, notes, summarizer, exporter, session, pipeline
+    ├── ui/                   # main window, recording/review views, settings, floating indicator, theme
+    └── utils/                # hotkeys, platform-specific ffmpeg command building
+```
+
+---
+
+## Prerequisites (external binaries)
+
+Two native tools are **not** installed by pip and must be on your `PATH`
+(or pointed to via `.env`):
+
+### 1. ffmpeg (required — used for capture)
+- **Windows:** `winget install Gyan.FFmpeg` (or download from gyan.dev), then reopen your terminal.
+- **macOS:** `brew install ffmpeg`
+- **Linux:** `sudo apt install ffmpeg`
+
+### 2. Tesseract OCR (required only if `ocr.enabled: true`)
+- **Windows:** install the UB-Mannheim build, then set `TESSERACT_CMD` in `.env` to e.g. `C:\Program Files\Tesseract-OCR\tesseract.exe`.
+- **macOS:** `brew install tesseract`
+- **Linux:** `sudo apt install tesseract-ocr`
+
+---
+
+## Setup
+
+```bash
+# 1. From the study-assistant/ folder, create a virtual env
+python -m venv .venv
+# Windows:  .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+
+# 2. Install Python dependencies
+pip install -r requirements.txt
+#   (openai-whisper pulls in torch — this is the large download.
+#    Skip it and switch transcription.engine to deepgram/assemblyai
+#    in config.yaml if you'd rather not install torch.)
+
+# 3. Configure secrets
+cp config.example.env .env       # Windows: copy config.example.env .env
+#   then edit .env and add only the keys you need.
+
+# 4. Run
+python run.py
+```
+
+---
+
+## Capturing system audio (important)
+
+ffmpeg can record your **microphone** out of the box, but capturing the **other
+participants' audio** (system/loopback) needs a loopback device, because OSes
+don't expose "what's playing" as a normal input:
+
+- **Windows:** enable **Stereo Mix** (Sound settings → Recording), or install a
+  virtual cable (e.g. VB-CABLE). Then set `system_audio_device` in `config.yaml`
+  to the exact device name. List names with:
+  ```
+  ffmpeg -list_devices true -f dshow -i dummy
+  ```
+- **macOS:** install **BlackHole** (or Loopback) and route call audio to it; set
+  it as the audio index for avfoundation.
+- **Linux:** use a PulseAudio `.monitor` source as `system_audio_device`.
+
+If you leave the audio device names blank, recording still works — you'll just
+capture whatever single source ffmpeg defaults to (often the mic only).
+
+---
+
+## Configuration
+
+- **`config.yaml`** — non-secret settings: capture region/fps, transcription
+  engine + Whisper model, OCR options, LLM provider + model, hotkeys, theme,
+  export folder. The Settings panel in-app edits this file.
+- **`.env`** — API keys and binary-path overrides only. Never committed.
+
+### Swapping engines / providers
+
+```yaml
+transcription:
+  engine: "whisper"      # -> "deepgram" | "assemblyai"
+llm:
+  provider: "openai"     # -> "anthropic" | "ollama"
+```
+
+For **Ollama** (fully local summaries): install Ollama, `ollama pull llama3.1`,
+set `llm.provider: ollama`. No API key required.
+
+### Live transcription
+
+Set `transcription.live_enabled: true` (or tick it in Settings) to transcribe
+while recording. The *same* ffmpeg process writes a second audio-only output
+split into `live_segment_seconds`-long chunks under the session's `live/`
+folder; each finished chunk is transcribed and streamed to the feed. This reuses
+the one capture process, so it never opens the audio device twice (which fails
+on Windows). It needs your audio devices configured (otherwise there's no audio
+to stream) and costs CPU (Whisper) or one API call per chunk (Deepgram/AssemblyAI).
+
+---
+
+## How it works (flow)
+
+1. **Record** view → enter a title → **Start**. ffmpeg captures to
+   `sessions/YYYY-MM-DD_HH-MM/recording.mp4`; the floating indicator appears; a
+   background sampler watches for slide changes and OCRs them.
+2. Press **Ctrl+M** any time to drop a marker (works while the call is focused).
+3. **Stop** → audio is extracted, transcribed, and a first pass of notes is
+   generated automatically; you land in the **Review** view.
+4. In Review, click **Generate summary** to run the LLM, edit it if you like,
+   then **Export** to Markdown or PDF.
+
+Each session folder ends up with: `recording.mp4`, `audio.wav`,
+`transcript.txt`, `session.json`, an `ocr/` folder of captured slides, and your
+`export/` files.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "ffmpeg was not found" | Install ffmpeg and reopen the terminal, or set `FFMPEG_CMD` in `.env`. |
+| Recording has no/garbled audio | Set the correct `mic_device` / `system_audio_device` names (see above). |
+| Empty/poor OCR | Install Tesseract and set `TESSERACT_CMD`; raise `ocr.sample_interval` if CPU-bound. |
+| Whisper is very slow | Use a smaller `transcription.whisper.model` (`tiny`/`base`), or switch to an API engine. |
+| Summary errors about a missing key | Add the relevant key to `.env`, or switch `llm.provider` to `ollama`. |
+
+---
+
+## Privacy & consent
+
+Recording a call may require the consent of all participants depending on your
+jurisdiction and the platform's terms. You are responsible for obtaining it.
+This tool stores everything locally and sends nothing anywhere except the
+transcript you explicitly submit to your chosen LLM provider.
