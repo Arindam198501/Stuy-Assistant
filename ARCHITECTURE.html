@@ -41,6 +41,8 @@ AI summaries — with all processing on your own machine. July 2026.</p>
   <tr><td>Speaker diarization (optional, off)</td><td>pyannote.audio + Hugging Face token</td><td>Can label who said what ("Speaker 1 / Speaker 2") on top of Whisper transcripts; needs a free Hugging Face token in .env.</td></tr>
   <tr><td>Slide OCR (optional)</td><td>Tesseract via pytesseract · mss · Pillow · imagehash</td><td>Samples the screen (mss), detects slide changes by perceptual hash (imagehash), and captures their text (Tesseract) into notes.</td></tr>
   <tr><td>Export</td><td>fpdf2 (PDF), Markdown</td><td>Turns a session into a styled PDF or Notion/Obsidian-friendly Markdown.</td></tr>
+  <tr><td>Cross-recording search (RAG)</td><td>Built-in BM25 — pure Python (<span class="tag">core/rag.py</span>)</td><td>Indexes every recording's transcript and your notes; the AI Prompt and summaries retrieve relevant excerpts from PAST sessions in &lt;50&nbsp;ms. No embedding model, no downloads.</td></tr>
+  <tr><td>Mic mute control</td><td>pycaw (Windows CoreAudio)</td><td>The 🎙 checkbox doubles as a true device-level mic mute during recording (auto-restored on stop).</td></tr>
   <tr><td>Supporting libraries</td><td>numpy · PyYAML · python-dotenv</td><td>Audio buffers and device-test analysis (numpy); config.yaml parsing; .env secrets loading.</td></tr>
   <tr><td>Packaging</td><td>PyInstaller</td><td>Builds the portable <span class="tag">StudyAssistant.exe</span> folder that runs on any Windows 10/11 PC without Python.</td></tr>
 </table>
@@ -73,21 +75,24 @@ AI summaries — with all processing on your own machine. July 2026.</p>
   <!-- Core layer -->
   <rect x="10" y="160" width="880" height="120" rx="8" fill="#f4f0e6" stroke="#8a6d1d"/>
   <text x="450" y="182" text-anchor="middle" font-weight="bold" fill="#8a6d1d">CORE PIPELINE — Python (studyassistant/core)</text>
-  <rect x="25" y="195" width="160" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
-  <text x="105" y="222" text-anchor="middle" font-weight="bold">Recorder</text>
-  <text x="105" y="242" text-anchor="middle">controls ffmpeg</text>
-  <rect x="200" y="195" width="160" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
-  <text x="280" y="222" text-anchor="middle" font-weight="bold">Loopback</text>
-  <text x="280" y="242" text-anchor="middle">system audio</text>
-  <rect x="375" y="195" width="160" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
-  <text x="455" y="222" text-anchor="middle" font-weight="bold">Transcriber</text>
-  <text x="455" y="242" text-anchor="middle">live + final pass</text>
-  <rect x="550" y="195" width="160" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
-  <text x="630" y="222" text-anchor="middle" font-weight="bold">Summarizer</text>
-  <text x="630" y="242" text-anchor="middle">summary + Q&amp;A</text>
-  <rect x="725" y="195" width="150" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
-  <text x="800" y="222" text-anchor="middle" font-weight="bold">Exporter</text>
-  <text x="800" y="242" text-anchor="middle">PDF / Markdown</text>
+  <rect x="20" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="87" y="222" text-anchor="middle" font-weight="bold">Recorder</text>
+  <text x="87" y="242" text-anchor="middle">controls ffmpeg</text>
+  <rect x="165" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="232" y="222" text-anchor="middle" font-weight="bold">Loopback</text>
+  <text x="232" y="242" text-anchor="middle">system audio</text>
+  <rect x="310" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="377" y="222" text-anchor="middle" font-weight="bold">Transcriber</text>
+  <text x="377" y="242" text-anchor="middle">live + final pass</text>
+  <rect x="455" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="522" y="222" text-anchor="middle" font-weight="bold">Summarizer</text>
+  <text x="522" y="242" text-anchor="middle">summary + Q&amp;A</text>
+  <rect x="600" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="667" y="222" text-anchor="middle" font-weight="bold">RAG index</text>
+  <text x="667" y="242" text-anchor="middle">past recordings</text>
+  <rect x="745" y="195" width="135" height="70" rx="6" fill="#fff" stroke="#8a6d1d"/>
+  <text x="812" y="222" text-anchor="middle" font-weight="bold">Exporter</text>
+  <text x="812" y="242" text-anchor="middle">PDF / Markdown</text>
 
   <!-- Engines layer -->
   <rect x="10" y="310" width="880" height="110" rx="8" fill="#e8f2ea" stroke="#20643a"/>
@@ -163,60 +168,137 @@ AI summaries — with all processing on your own machine. July 2026.</p>
 </svg>
 </div>
 
+<h3>Controls available while recording</h3>
+<ul>
+  <li><b>⏸ Pause transcription</b> — the recording continues, but the paused stretch is excluded from the transcript. While paused, anything YOU say on the mic is transcribed into your notes instead (voice notes), a media play/pause key is sent so videos stop playing, and an <b>echo filter</b> compares your voice notes against what the speakers were playing (via the loopback transcript) and strips sentences that are really speaker bleed.</li>
+  <li><b>🎙 Mic checkbox</b> — before Start it decides whether your voice is recorded at all; during recording it becomes a true device-level MUTE (other apps like Zoom go silent too), auto-unmuted when the recording stops.</li>
+  <li><b>My notes pad</b> — type freely under the live feed; saved into the session automatically on Stop. On a finished recording, <b>🎤 Dictate note</b> lets you speak a note straight into My Notes.</li>
+</ul>
+
 <h2>4. How the AI features work (Ollama + llama3.2)</h2>
 <p>One local model — <b>llama3.2, a 3-billion-parameter model served by Ollama at
 <span class="tag">http://localhost:11434</span></b> — powers both AI features. The app keeps the
 model loaded in memory (a keep-alive ping every 10 minutes) so answers don't pay a ~30s reload.</p>
 
 <div class="diagram">
-<svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial" font-size="13">
+<svg viewBox="0 0 900 380" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial" font-size="13">
   <defs><marker id="c" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto">
     <polygon points="0 0, 9 4, 0 8" fill="#555"/></marker></defs>
 
-  <rect x="20" y="20" width="260" height="70" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
-  <text x="150" y="48" text-anchor="middle" font-weight="bold">AI Prompt question</text>
-  <text x="150" y="68" text-anchor="middle">"what did they say about X?"</text>
+  <rect x="20" y="15" width="260" height="62" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
+  <text x="150" y="40" text-anchor="middle" font-weight="bold">AI Prompt question</text>
+  <text x="150" y="60" text-anchor="middle">"what did they say about X?"</text>
 
-  <rect x="20" y="120" width="260" height="70" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
-  <text x="150" y="148" text-anchor="middle" font-weight="bold">Generate summary click</text>
-  <text x="150" y="168" text-anchor="middle">on a finished recording</text>
+  <rect x="20" y="97" width="260" height="62" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
+  <text x="150" y="122" text-anchor="middle" font-weight="bold">Generate summary click</text>
+  <text x="150" y="142" text-anchor="middle">on a finished recording</text>
 
-  <rect x="340" y="60" width="240" height="100" rx="8" fill="#fff7e6" stroke="#8a6d1d"/>
-  <text x="460" y="88" text-anchor="middle" font-weight="bold">Prompt builder</text>
-  <text x="460" y="110" text-anchor="middle">+ session transcript as context</text>
-  <text x="460" y="130" text-anchor="middle">(live buffer or opened recording)</text>
+  <rect x="20" y="179" width="260" height="66" rx="8" fill="#f4e6f0" stroke="#7a2a5c"/>
+  <text x="150" y="202" text-anchor="middle" font-weight="bold" fill="#7a2a5c">RAG retrieval (BM25)</text>
+  <text x="150" y="220" text-anchor="middle">searches ALL past recordings +</text>
+  <text x="150" y="236" text-anchor="middle">notes, returns top excerpts</text>
 
-  <rect x="650" y="60" width="230" height="100" rx="8" fill="#e8f2ea" stroke="#20643a"/>
-  <text x="765" y="93" text-anchor="middle" font-weight="bold">Ollama · llama3.2 (3B)</text>
-  <text x="765" y="115" text-anchor="middle">runs 100% locally on CPU</text>
-  <text x="765" y="137" text-anchor="middle">kept warm by the app</text>
+  <rect x="340" y="85" width="240" height="110" rx="8" fill="#fff7e6" stroke="#8a6d1d"/>
+  <text x="460" y="112" text-anchor="middle" font-weight="bold">Prompt builder</text>
+  <text x="460" y="132" text-anchor="middle">current transcript as context</text>
+  <text x="460" y="150" text-anchor="middle">(live buffer or opened recording)</text>
+  <text x="460" y="168" text-anchor="middle">+ retrieved past-session excerpts</text>
 
-  <line x1="280" y1="55" x2="340" y2="90" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
-  <line x1="280" y1="155" x2="340" y2="125" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
-  <line x1="580" y1="110" x2="650" y2="110" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
+  <rect x="650" y="85" width="230" height="110" rx="8" fill="#e8f2ea" stroke="#20643a"/>
+  <text x="765" y="120" text-anchor="middle" font-weight="bold">Ollama · llama3.2 (3B)</text>
+  <text x="765" y="142" text-anchor="middle">runs 100% locally on CPU</text>
+  <text x="765" y="164" text-anchor="middle">kept warm by the app</text>
 
-  <rect x="340" y="210" width="540" height="60" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
-  <text x="610" y="233" text-anchor="middle" font-weight="bold">Answers stream word-by-word into the AI panel · summaries fill the Summary tab</text>
-  <text x="610" y="253" text-anchor="middle">Q&amp;A history kept 24 hours (ai_chat.json), then auto-deleted · Clear button wipes it anytime</text>
-  <line x1="765" y1="160" x2="700" y2="210" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
+  <line x1="280" y1="46" x2="340" y2="105" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
+  <line x1="280" y1="128" x2="340" y2="135" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
+  <line x1="280" y1="210" x2="340" y2="170" stroke="#7a2a5c" stroke-width="2" marker-end="url(#c)"/>
+  <line x1="580" y1="140" x2="650" y2="140" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
+
+  <rect x="340" y="285" width="540" height="60" rx="8" fill="#eef3f8" stroke="#1a3a5c"/>
+  <text x="610" y="308" text-anchor="middle" font-weight="bold">Answers stream word-by-word · past-recording facts are cited by recording title</text>
+  <text x="610" y="328" text-anchor="middle">Q&amp;A history kept 24 hours (ai_chat.json), then auto-deleted · Clear button wipes it anytime</text>
+  <line x1="765" y1="195" x2="700" y2="285" stroke="#555" stroke-width="2" marker-end="url(#c)"/>
 </svg>
 </div>
 
 <ul>
-  <li><b>AI Prompt (right column):</b> answers any question. If it's about the session, the answer is grounded in the transcript (live-so-far, or the opened recording's); general questions are answered from the model's knowledge. Answers stream in as they generate (first words ~5–10s once warm).</li>
-  <li><b>AI Summary:</b> the whole transcript (plus your markers and OCR text) is sent to llama3.2 with a strict JSON schema; the result fills the Summary tab (overview, sections, key concepts, action items) and is editable.</li>
+  <li><b>AI Prompt (right column):</b> answers any question. Session questions are grounded in the transcript (live-so-far, or the opened recording's); general questions are answered from the model's knowledge. <b>Every question also searches your past recordings</b> (top 4 excerpts, current session excluded) and cites the source recording by title. Answers stream in as they generate (first words ~5–10s once warm).</li>
+  <li><b>AI Summary:</b> the whole transcript (plus markers, OCR text, and up to 3 related excerpts from earlier sessions) goes to llama3.2 with a strict JSON schema. The result includes a <b>"Concepts to learn"</b> section — the 4–8 most learning-worthy terms from the session, each with a plain-language teaching explanation — plus overview, sections, action items; all editable and included in exports.</li>
+  <li><b>Warm-start:</b> both the LLM (keep-alive ping) and the Whisper model (pre-loaded, cached across recordings) are readied at app launch, so neither the first live transcript line nor the first AI answer pays a ~30s cold start.</li>
   <li><b>Swappable provider:</b> config.yaml can switch <span class="tag">llm.provider</span> to <span class="tag">openai</span> (GPT-4o) or <span class="tag">anthropic</span> (Claude) with an API key — only then does transcript text leave the machine.</li>
 </ul>
 
-<h2>5. Speech-to-text details</h2>
+<h2>5. The RAG design — which concepts are used (and which aren't)</h2>
+<p>The cross-recording search is <b>retrieval-augmented generation without a vector
+database</b>: retrieve → augment the prompt → generate with citations, but using
+sparse (keyword) retrieval instead of dense (embedding/vector) retrieval.</p>
+
+<h3>RAG concepts used</h3>
+<table>
+  <tr><th>Concept</th><th>How it's implemented here</th></tr>
+  <tr><td><b>Chunking</b></td><td>Each transcript is split into ~500-character chunks (≈1 minute of speech); your typed/dictated notes form their own chunk. Every chunk carries metadata: recording title, date, timestamp.</td></tr>
+  <tr><td><b>Indexing</b></td><td>Chunks are cached per session and invalidated by session.json's modification time — the index always reflects reality with no rebuild step.</td></tr>
+  <tr><td><b>Retrieval</b></td><td><b>BM25</b>, the classic lexical ranking algorithm behind traditional search engines: scores chunks by how rare and frequent the query's words are in them, normalised for chunk length. Pure Python, &lt;50 ms.</td></tr>
+  <tr><td><b>Top-k selection</b></td><td>Best 4 chunks per AI-Prompt question (3 for summaries); the rest is discarded to fit the 3B model's context window.</td></tr>
+  <tr><td><b>Context augmentation</b></td><td>Retrieved excerpts are injected into the prompt in a labelled "PAST RECORDINGS" section, kept separate from the current session's transcript.</td></tr>
+  <tr><td><b>Source attribution</b></td><td>Each excerpt carries its recording's title + date, and the model is instructed to cite which recording a fact came from.</td></tr>
+  <tr><td><b>Scope filtering</b></td><td>The currently open/recording session is excluded from retrieval — it is already fully present in the context.</td></tr>
+</table>
+
+<h3>Deliberately NOT used</h3>
+<ul>
+  <li><b>Embeddings / semantic vectors</b> — no text is converted into numerical vectors.</li>
+  <li><b>Vector database</b> (FAISS, Chroma, Pinecone, …) — nothing to store vectors in.</li>
+  <li><b>ANN search, re-ranking, query rewriting</b> — unnecessary at personal scale.</li>
+</ul>
+
+<p><b>Why lexical instead of vectors:</b> this machine has no GPU; an embedding model
+would add a ~100 MB download and per-question encoding latency on CPU. At personal
+scale (dozens to hundreds of recordings) BM25 searches everything in under 50 ms with
+zero dependencies, and llama3.2 does the "understanding" once the text reaches it.
+The trade-off: BM25 matches <i>words, not meaning</i> — a question about "cooling"
+won't find a recording that only said "temperature drop".</p>
+<p><b>Upgrade path:</b> if keyword misses ever start to hurt, only the
+<span class="tag">search()</span> internals of <span class="tag">core/rag.py</span>
+need swapping for an embedding model + small vector store — the chunking, prompt
+assembly and citation machinery stay unchanged.</p>
+
+<h3>Why not LanceDB (or another vector database)?</h3>
+<p>LanceDB is a good embedded vector store, but a vector database is only the
+<i>storage</i> half of dense retrieval — it is useless without an <b>embedding
+model</b> to produce the vectors, and that model is where the real costs sit on this
+machine: a ~100&nbsp;MB download, plus 100–500&nbsp;ms of CPU inference per question
+just to encode the query (the whole BM25 search finishes in &lt;50&nbsp;ms). And at
+personal scale — hundreds to a few thousand chunks — a database's actual value
+(approximate-nearest-neighbour indexes over millions of vectors, on-disk storage)
+goes unused: even with embeddings, a plain numpy cosine similarity over an in-memory
+array would beat the overhead. Questions asked of a meeting archive are mostly
+<i>recall</i> questions that reuse the speaker's own words — exactly the case lexical
+search is strong at.</p>
+
+<h3>Would GraphRAG help?</h3>
+<p>GraphRAG (LLM-extracted knowledge graph + community summaries) excels at
+<i>global</i> and <i>multi-hop</i> questions — "what themes recur across all my
+meetings this quarter?", "how did the decision on X evolve over five sessions?" But
+building the graph requires many LLM passes over every transcript: at llama3.2's
+~7 tokens/second on this CPU that is <b>hours of indexing per recording</b>, and a
+3B model is below the reliability bar for entity/relation extraction anyway. For the
+typical recall questions asked here, its advantage largely evaporates while its costs
+remain. Sensible ladder: (1)&nbsp;BM25 now → (2)&nbsp;hybrid retrieval (small embedding
+model like bge-small fused with BM25) when keyword misses appear → (3)&nbsp;GraphRAG
+only for large libraries with routine cross-session thematic questions, built with a
+cloud LLM.</p>
+
+<h2>6. Speech-to-text details</h2>
 <ul>
   <li><b>Engine:</b> faster-whisper — a CTranslate2 re-implementation of OpenAI Whisper, ~5× faster than the original on CPU. Model: <b>base</b> (~74M parameters) quantised to int8.</li>
   <li><b>Live mode:</b> audio is cut into 5-second chunks; each is transcribed as soon as the next begins. Built-in <b>Silero VAD</b> (voice-activity detection) discards silence/noise so quiet stretches don't produce hallucinated text.</li>
-  <li><b>Final pass:</b> after Stop, the mic and system tracks are mixed, volume-normalised (speechnorm), and the entire recording is re-transcribed for the authoritative transcript with timestamps.</li>
+  <li><b>Final pass:</b> after Stop, the mic and system tracks are mixed, volume-normalised (speechnorm), and the entire recording is re-transcribed for the authoritative transcript with timestamps. Stretches where transcription was paused are excluded.</li>
+  <li><b>Model caching:</b> the Whisper model loads once per app run (pre-loaded in the background at launch) and is shared across recordings — the first live line appears ~7–12s after speech starts.</li>
   <li>Alternative engines (Deepgram / AssemblyAI cloud APIs) are supported in config for faster or diarised transcription.</li>
 </ul>
 
-<h2>6. Where your data lives</h2>
+<h2>7. Where your data lives</h2>
 <table>
   <tr><th>Location</th><th>Contents</th></tr>
   <tr><td><span class="tag">sessions/&lt;folder&gt;/&lt;timestamp&gt;/</span></td>
@@ -225,9 +307,9 @@ model loaded in memory (a keep-alive ping every 10 minutes) so answers don't pay
   <tr><td><span class="tag">ai_chat.json</span></td><td>AI Prompt Q&amp;A history — entries auto-expire after 24 hours.</td></tr>
   <tr><td><span class="tag">.env</span> (optional)</td><td>API keys only, if a cloud provider is ever used.</td></tr>
 </table>
-<p>Sidebar <b>folders</b> are simply subdirectories of <span class="tag">sessions/</span> — a recording made with a folder selected is saved inside it.</p>
+<p>Sidebar <b>folders</b> are simply subdirectories of <span class="tag">sessions/</span> — a recording made with a folder selected is saved inside it, and you can <b>drag &amp; drop</b> a recording onto a folder (or onto empty space) to move it; the files physically move and internal paths are repointed.</p>
 
-<h2>7. Code structure (modules, no code)</h2>
+<h2>8. Code structure (modules, no code)</h2>
 <table>
   <tr><th>Module</th><th>Responsibility</th></tr>
   <tr><td><span class="tag">run.py</span></td><td>Entry point; also redirects logs for the packaged exe.</td></tr>
@@ -236,7 +318,10 @@ model loaded in memory (a keep-alive ping every 10 minutes) so answers don't pay
   <tr><td><span class="tag">core/loopback.py</span></td><td>WASAPI system-audio capture with a silent keep-alive stream.</td></tr>
   <tr><td><span class="tag">core/live_transcribe.py</span> · <span class="tag">core/transcriber.py</span></td><td>Watch live chunks; wrap faster-whisper (and optional cloud engines) behind one interface.</td></tr>
   <tr><td><span class="tag">core/pipeline.py</span></td><td>Orchestrates a recording session and the post-stop processing.</td></tr>
-  <tr><td><span class="tag">core/summarizer.py</span></td><td>LLM provider abstraction (Ollama/OpenAI/Anthropic), summary generation, Q&amp;A with streaming, model keep-alive.</td></tr>
+  <tr><td><span class="tag">core/summarizer.py</span></td><td>LLM provider abstraction (Ollama/OpenAI/Anthropic), summary generation with teaching concepts, Q&amp;A with streaming, model keep-alive.</td></tr>
+  <tr><td><span class="tag">core/rag.py</span></td><td>BM25 index over all recordings' transcripts + notes; powers cross-recording retrieval for the AI Prompt and summaries.</td></tr>
+  <tr><td><span class="tag">core/dictation.py</span></td><td>Voice notes: one-shot mic dictation (review screen) and chunked pause-time capture with live delivery.</td></tr>
+  <tr><td><span class="tag">utils/mic_control.py</span></td><td>Device-level mic mute/unmute via Windows CoreAudio (pycaw).</td></tr>
   <tr><td><span class="tag">core/notes.py</span> · <span class="tag">core/ocr.py</span> · <span class="tag">core/exporter.py</span></td><td>Auto note extraction; slide OCR; PDF/Markdown export.</td></tr>
   <tr><td><span class="tag">core/session.py</span></td><td>The session data model + save/load (session.json).</td></tr>
   <tr><td><span class="tag">ui/main_window.py</span></td><td>3-column shell, sidebar tree, threads, wiring.</td></tr>
@@ -244,13 +329,16 @@ model loaded in memory (a keep-alive ping every 10 minutes) so answers don't pay
   <tr><td><span class="tag">utils/audio_test.py</span></td><td>Mic / system-audio / speaker diagnostics (tone-based, detects routing problems).</td></tr>
 </table>
 
-<h2>8. Privacy model</h2>
+<h2>9. Privacy model</h2>
 <ul>
   <li>Recording, transcription (faster-whisper) and AI (Ollama llama3.2) all run <b>on your machine</b>. Default setup sends nothing to the internet after the one-time model downloads.</li>
   <li>The only exception: if you deliberately switch the LLM or transcription provider to a cloud service in Settings, transcript text goes to that provider.</li>
   <li>Recording meetings may require participants' consent depending on your jurisdiction.</li>
 </ul>
 
-<p class="muted">Generated July 3, 2026 · Study Assistant · print this page to PDF via Ctrl+P for sharing.</p>
+<p class="muted">Updated July 7, 2026 · Study Assistant · project lives at
+<span class="tag">D:\Claude\study-assistant</span> · source on GitHub:
+<a href="https://github.com/Arindam198501/Stuy-Assistant">Arindam198501/Stuy-Assistant</a> ·
+print this page to PDF via Ctrl+P for sharing.</p>
 </body>
 </html>

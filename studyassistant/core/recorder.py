@@ -20,7 +20,7 @@ class Recorder:
     def __init__(self, output_path: str, *, fps: int = 15, region=None,
                  mic_device: str = "", system_audio_device: str = "",
                  live_segment_dir: str | None = None,
-                 live_segment_time: int = 10) -> None:
+                 live_segment_time: int = 10, video: bool = True) -> None:
         self.output_path = output_path
         self._cmd = build_capture_command(
             output_path,
@@ -30,6 +30,7 @@ class Recorder:
             system_audio_device=system_audio_device,
             live_segment_dir=live_segment_dir,
             live_segment_time=live_segment_time,
+            video=video,
         )
         self._proc: Optional[subprocess.Popen] = None
         self._start_time: float = 0.0

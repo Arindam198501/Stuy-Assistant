@@ -17,9 +17,14 @@ from typing import Optional
 
 from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
 )
+
+
+def _at_bottom(list_widget: QListWidget) -> bool:
+    sb = list_widget.verticalScrollBar()
+    return sb.value() >= sb.maximum() - 8
 
 from ..config import ROOT
 
@@ -69,6 +74,9 @@ class AIPanel(QWidget):
 
         self.qa = QListWidget()
         self.qa.setWordWrap(True)
+        # Smooth wheel scrolling instead of jumping a whole answer per notch.
+        self.qa.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel)
         root.addWidget(self.qa, 1)
 
         ask_row = QHBoxLayout()
@@ -110,10 +118,12 @@ class AIPanel(QWidget):
         self._prune()
         if len(self._entries) != before:
             self._save()
-            self._render()
+            self._render(follow=False)  # background tick: don't move the view
 
     # ---- rendering ------------------------------------------------------
-    def _render(self) -> None:
+    def _render(self, *, follow: bool = True) -> None:
+        was_at_bottom = _at_bottom(self.qa)
+        pos = self.qa.verticalScrollBar().value()
         self.qa.clear()
         self._answer_item = None
         for _ts, role, text in self._entries:
@@ -121,7 +131,10 @@ class AIPanel(QWidget):
             QListWidgetItem(f"{icon}  {text}", self.qa)
         if self._pending:
             self._answer_item = QListWidgetItem("🤖  Thinking…", self.qa)
-        self.qa.scrollToBottom()
+        if follow or was_at_bottom:
+            self.qa.scrollToBottom()
+        else:  # background refresh (prune timer): keep the reading position
+            self.qa.verticalScrollBar().setValue(pos)
 
     # ---- interactions ---------------------------------------------------
     def _on_ask(self) -> None:
@@ -139,8 +152,10 @@ class AIPanel(QWidget):
     def stream_answer(self, partial: str) -> None:
         """Live-update the pending answer item while the model generates."""
         if self._pending and self._answer_item is not None:
+            follow = _at_bottom(self.qa)
             self._answer_item.setText(f"🤖  {partial}")
-            self.qa.scrollToBottom()
+            if follow:  # keep streaming in view, but don't fight the user
+                self.qa.scrollToBottom()
 
     def show_answer(self, text: str) -> None:
         """Resolve the pending 'Thinking…' item with the LLM's answer."""

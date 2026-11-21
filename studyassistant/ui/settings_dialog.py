@@ -54,6 +54,18 @@ class SettingsDialog(QDialog):
         self.language = QLineEdit(self.config.get("transcription.language", "en"))
         form.addRow("Language (ISO / 'auto')", self.language)
 
+        self.english_output = QCheckBox(
+            "Always English — translate other languages (Japanese, Hindi…)")
+        self.english_output.setChecked(
+            bool(self.config.get("transcription.english_output", True)))
+        self.english_output.setToolTip(
+            "Transcript, live feed, notes, summary and subtitles are always in "
+            "English. English speech is transcribed as normal; any other "
+            "language is detected and translated by Whisper.\n"
+            "Works with the 'whisper' engine. Translation is much better with "
+            "the 'small' or 'medium' model than 'base'.")
+        form.addRow("Output language", self.english_output)
+
         self.whisper_model = QComboBox()
         self.whisper_model.addItems(["tiny", "base", "small", "medium", "large"])
         self.whisper_model.setCurrentText(self.config.get("transcription.whisper.model", "base"))
@@ -231,6 +243,7 @@ class SettingsDialog(QDialog):
         c.raw["app"]["default_export_dir"] = self.export_dir.text().strip()
         c.raw.setdefault("transcription", {})["engine"] = self.engine.currentText()
         c.raw["transcription"]["language"] = self.language.text().strip() or "en"
+        c.raw["transcription"]["english_output"] = self.english_output.isChecked()
         c.raw["transcription"].setdefault("whisper", {})["model"] = self.whisper_model.currentText()
         c.raw["transcription"]["live_enabled"] = self.live.isChecked()
         c.raw.setdefault("ocr", {})["auto_slide_markers"] = self.auto_slides.isChecked()

@@ -76,6 +76,7 @@ def build_capture_command(
     system_audio_device: str = "",
     live_segment_dir: Optional[str] = None,
     live_segment_time: int = 10,
+    video: bool = True,
 ) -> list[str]:
     """Return the full ffmpeg argv for recording screen + audio to ``output_path``.
 
@@ -87,6 +88,10 @@ def build_capture_command(
     the same ffmpeg process, splitting audio into ``live_segment_time``-second
     16 kHz mono WAV chunks (``live_%05d.wav``). Reusing the one capture process
     avoids opening the audio device twice (which fails on Windows dshow).
+
+    ``video=False`` (the "Screen video" switch is off) records no screen: a tiny
+    black 1 fps picture stands in for it, so the MP4 and every later step
+    (transcription, notes, summary, export) work exactly as before.
     """
     ff = ffmpeg_path()
     plat = sys.platform
@@ -94,15 +99,22 @@ def build_capture_command(
     audio_indices: list[int] = []  # ffmpeg input indices that carry audio
 
     # ----- inputs (order defines the indices used below) --------------
+    if not video:
+        # -re paces the generated picture at real time, in step with the
+        # live audio devices (otherwise lavfi races ahead and buffers up).
+        cmd += ["-re", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=1"]  # input 0
+        fps = 1
+
     if plat.startswith("win"):
-        cmd += ["-f", "gdigrab", "-framerate", str(fps)]
-        if region:
-            cmd += [
-                "-offset_x", str(region["x"]),
-                "-offset_y", str(region["y"]),
-                "-video_size", f"{region['width']}x{region['height']}",
-            ]
-        cmd += ["-i", "desktop"]  # input 0 = video
+        if video:
+            cmd += ["-f", "gdigrab", "-framerate", str(fps)]
+            if region:
+                cmd += [
+                    "-offset_x", str(region["x"]),
+                    "-offset_y", str(region["y"]),
+                    "-video_size", f"{region['width']}x{region['height']}",
+                ]
+            cmd += ["-i", "desktop"]  # input 0 = video
         idx = 1
         for dev in (mic_device, system_audio_device):
             if dev:
@@ -112,18 +124,23 @@ def build_capture_command(
 
     elif plat == "darwin":
         # avfoundation carries video + audio in a single input ("screen:audio").
-        cmd += ["-f", "avfoundation", "-framerate", str(fps)]
-        cmd += ["-i", f"1:{mic_device or '0'}"]
-        audio_indices.append(0)  # 0:a
+        if video:
+            cmd += ["-f", "avfoundation", "-framerate", str(fps)]
+            cmd += ["-i", f"1:{mic_device or '0'}"]
+            audio_indices.append(0)  # 0:a
+        else:
+            cmd += ["-f", "avfoundation", "-i", f":{mic_device or '0'}"]
+            audio_indices.append(1)  # 1:a
 
     else:  # linux / x11
-        cmd += ["-f", "x11grab", "-framerate", str(fps)]
-        display = os.getenv("DISPLAY", ":0.0")
-        if region:
-            cmd += ["-video_size", f"{region['width']}x{region['height']}"]
-            cmd += ["-i", f"{display}+{region['x']},{region['y']}"]
-        else:
-            cmd += ["-i", display]
+        if video:
+            cmd += ["-f", "x11grab", "-framerate", str(fps)]
+            display = os.getenv("DISPLAY", ":0.0")
+            if region:
+                cmd += ["-video_size", f"{region['width']}x{region['height']}"]
+                cmd += ["-i", f"{display}+{region['x']},{region['y']}"]
+            else:
+                cmd += ["-i", display]
         idx = 1
         for dev in (mic_device or "default", system_audio_device):
             if dev:

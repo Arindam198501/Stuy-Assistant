@@ -7,10 +7,30 @@ the AI panel (right column); recordings and folders live in the sidebar.
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+
+from ..utils.windows import IS_WINDOWS, list_windows
 from PyQt6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QSplitter, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QPushButton, QSplitter, QTextEdit, QVBoxLayout, QWidget,
 )
+
+
+def _at_bottom(list_widget: QListWidget) -> bool:
+    sb = list_widget.verticalScrollBar()
+    return sb.value() >= sb.maximum() - 8
+
+
+class _SourceCombo(QComboBox):
+    """Combo that re-reads the open windows every time it is opened, so the
+    list is never stale (no need to press refresh after opening Zoom)."""
+
+    def __init__(self, before_popup) -> None:
+        super().__init__()
+        self._before_popup = before_popup
+
+    def showPopup(self) -> None:  # noqa: N802 (Qt naming)
+        self._before_popup()
+        super().showPopup()
 
 
 class RecordingView(QWidget):
@@ -48,6 +68,24 @@ class RecordingView(QWidget):
             "Session title (e.g. 'Team sync' or 'Algorithms — Lecture 5')")
         root.addWidget(self.title_input)
 
+        # What to record: whole desktop or one app window. Transcription,
+        # on-screen OCR and notes work the same for either.
+        src_row = QHBoxLayout()
+        src_row.addWidget(QLabel("Record:"))
+        self._src_capture = "screen"   # remembered choice (from config)
+        self._src_title = ""
+        self.source_combo = _SourceCombo(self.refresh_sources)
+        self.source_combo.setMinimumWidth(320)
+        self.source_combo.setToolTip(
+            "Full desktop records everything on screen.\n"
+            "Pick a window to record just that app (e.g. Zoom, Teams, Chrome). "
+            "It's brought to the front when you press Start — keep it there "
+            "and don't move it while recording.\n"
+            "Audio, live transcript, slide OCR and notes work the same either way.")
+        src_row.addWidget(self.source_combo, 1)
+        root.addLayout(src_row)
+        self.refresh_sources()
+
         # Controls: mic toggle + start/stop
         controls = QHBoxLayout()
         self.mic_toggle = QCheckBox("🎙 Mic")
@@ -58,6 +96,22 @@ class RecordingView(QWidget):
             "microphone device system-wide (the recording gets silence, and "
             "other apps like Zoom won't hear you either).")
         self.mic_toggle.toggled.connect(self._on_mic_toggled)
+        self.video_toggle = QCheckBox("🖥 Screen video")
+        self.video_toggle.setChecked(True)
+        self.video_toggle.setToolTip(
+            "On: record the screen as video (whole screen, or the window "
+            "picked in the Record list) together with the audio.\n"
+            "Off: audio only — live transcript, notes and summary work the "
+            "same; slide/on-screen text capture is skipped.")
+        self.video_toggle.toggled.connect(self._on_video_toggled)
+        self.transcript_toggle = QCheckBox("📝 Transcript")
+        self.transcript_toggle.setChecked(True)
+        self.transcript_toggle.setToolTip(
+            "On: live transcript while recording, then transcript, notes and "
+            "AI summary.\n"
+            "Off: record only (video + audio) — nothing is transcribed. You can "
+            "still make a transcript and subtitles later with 'CC Make "
+            "subtitles' on the recording's page.")
         self.start_btn = QPushButton("● Start recording")
         self.start_btn.setObjectName("Primary")
         self.start_btn.clicked.connect(self._on_start)
@@ -74,6 +128,8 @@ class RecordingView(QWidget):
         self.stop_btn.clicked.connect(self.stop_requested.emit)
         self.stop_btn.setEnabled(False)
         controls.addWidget(self.mic_toggle)
+        controls.addWidget(self.video_toggle)
+        controls.addWidget(self.transcript_toggle)
         controls.addStretch(1)
         controls.addWidget(self.start_btn)
         controls.addWidget(self.pause_btn)
@@ -88,6 +144,10 @@ class RecordingView(QWidget):
         # resize. Notes are saved into the session automatically on Stop.
         self.feed = QListWidget()
         self.feed.setWordWrap(True)
+        # Smooth wheel scrolling (default per-item scrolling jumps a whole
+        # wrapped paragraph per notch).
+        self.feed.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel)
 
         notes_wrap = QWidget()
         nv = QVBoxLayout(notes_wrap)
@@ -95,6 +155,7 @@ class RecordingView(QWidget):
         nv.setSpacing(4)
         nv.addWidget(QLabel("My notes  (saved with the session when you stop)"))
         self.notes_input = QTextEdit()
+        self.notes_input.verticalScrollBar().setSingleStep(12)
         self.notes_input.setAcceptRichText(False)
         self.notes_input.setPlaceholderText(
             "Jot thoughts while the meeting runs — they're stored with the "
@@ -109,6 +170,47 @@ class RecordingView(QWidget):
         split.setStretchFactor(1, 1)
         split.setSizes([340, 130])
         root.addWidget(split, 1)
+
+    # ---- recording source (full desktop / one window) -----------------
+    def set_source_defaults(self, capture: str, window_title: str = "") -> None:
+        """Pre-select the last-used source (from config.yaml)."""
+        self._src_capture = capture or "screen"
+        self._src_title = window_title or ""
+        self.source_combo.clear()  # so refresh uses these, not the old pick
+        self.refresh_sources()
+
+    def refresh_sources(self) -> None:
+        """Rebuild the list: Full desktop, [config region], open windows."""
+        # Keep whatever is selected right now, else the remembered default.
+        cur = self.source_combo.currentData()
+        want_cap, want_title = cur if cur else (self._src_capture, self._src_title)
+        combo = self.source_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("🖥  Whole screen", ("screen", ""))
+        if self._src_capture == "region":
+            combo.addItem("▭  Screen region (set in config.yaml)", ("region", ""))
+        titles = list_windows() if IS_WINDOWS else []
+        if want_cap == "window" and want_title and want_title not in titles:
+            # Last-used window isn't open right now: keep it listed so the
+            # choice isn't silently lost (Start will say if it can't be found).
+            titles.append(want_title)
+        for t in titles:
+            shown = t if len(t) <= 70 else t[:67] + "…"
+            combo.addItem(f"🗔  {shown}", ("window", t))
+            combo.setItemData(combo.count() - 1, t, Qt.ItemDataRole.ToolTipRole)
+        idx = 0
+        for i in range(combo.count()):
+            if combo.itemData(i) == (want_cap, want_title if want_cap == "window" else ""):
+                idx = i
+                break
+        combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
+    def capture_choice(self) -> tuple[str, str]:
+        """(capture, window_title) — capture is 'screen', 'region' or 'window'."""
+        data = self.source_combo.currentData()
+        return tuple(data) if data else ("screen", "")
 
     # ---- wiring from MainWindow --------------------------------------
     def bind_elapsed(self, provider) -> None:
@@ -128,11 +230,15 @@ class RecordingView(QWidget):
     def set_recording(self, on: bool) -> None:
         self.start_btn.setEnabled(not on)
         self.title_input.setEnabled(not on)
+        self.source_combo.setEnabled(not on and self.video_toggle.isChecked())
+        self.video_toggle.setEnabled(not on)
+        self.transcript_toggle.setEnabled(not on)
         # During a recording the mic checkbox becomes a live MUTE control —
         # but only if the recording actually includes the mic.
         self.mic_toggle.setEnabled(self.mic_toggle.isChecked() if on else True)
         self.stop_btn.setEnabled(on)
-        self.pause_btn.setEnabled(on)
+        # Pausing the transcript means nothing when not transcribing.
+        self.pause_btn.setEnabled(on and self.transcript_toggle.isChecked())
         if not on and self.pause_btn.isChecked():
             self.pause_btn.setChecked(False)  # reset without leaving it stuck
         self.status.setText("Recording…" if on else "Idle")
@@ -142,8 +248,11 @@ class RecordingView(QWidget):
             self.notes_input.clear()  # fresh notepad for the new session
             # Live transcript arrives in chunks once the first audio segment is
             # captured + transcribed, so show a hint until it does.
-            QListWidgetItem("🎙  Listening… live transcript will appear here.",
-                            self.feed)
+            QListWidgetItem(
+                "🎙  Listening… live transcript will appear here."
+                if self.transcript_toggle.isChecked() else
+                "🎬  Recording only — no transcript. Make one (and subtitles) "
+                "later from the recording's page.", self.feed)
             self._timer.start(500)
         else:
             self._timer.stop()
@@ -151,6 +260,11 @@ class RecordingView(QWidget):
             # not silently exclude the mic from the NEXT recording).
             self.mic_toggle.setText("🎙 Mic")
             self.mic_toggle.setChecked(getattr(self, "_mic_at_start", True))
+
+    def _on_video_toggled(self, checked: bool) -> None:
+        # The Record list only matters when the screen is being recorded.
+        if not self.stop_btn.isEnabled():
+            self.source_combo.setEnabled(checked)
 
     def _on_mic_toggled(self, checked: bool) -> None:
         if not self.stop_btn.isEnabled():
@@ -188,8 +302,17 @@ class RecordingView(QWidget):
         # Drop the "Listening…" placeholder once real text starts arriving.
         if self.feed.count() == 1 and self.feed.item(0).text().startswith("🎙"):
             self.feed.takeItem(0)
-        QListWidgetItem(f"[{_hms(timestamp)}]  {text}", self.feed)
-        self.feed.scrollToBottom()
+        follow = _at_bottom(self.feed)
+        minute = int(timestamp // 60)
+        last = self.feed.item(self.feed.count() - 1) if self.feed.count() else None
+        if last is not None and last.data(Qt.ItemDataRole.UserRole) == minute:
+            # Same minute: grow the current paragraph instead of a new line.
+            last.setText(f"{last.text()} {text}")
+        else:
+            item = QListWidgetItem(f"[{_hms(minute * 60)}]  {text}", self.feed)
+            item.setData(Qt.ItemDataRole.UserRole, minute)
+        if follow:  # follow the feed, but never yank the user up from reading
+            self.feed.scrollToBottom()
 
     def set_status(self, text: str) -> None:
         self.status.setText(text)

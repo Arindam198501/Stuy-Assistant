@@ -25,3 +25,7 @@ dist/
 Thumbs.db
 .idea/
 .vscode/
+logs/
+
+# Local backups made while editing
+_backup_*/

@@ -24,8 +24,10 @@ class Transcriber(Protocol):
 # Whisper (local, default — no API key required)
 # --------------------------------------------------------------------------
 class WhisperTranscriber:
-    def __init__(self, model_name: str = "base") -> None:
+    def __init__(self, model_name: str = "base", english_output: bool = False) -> None:
         self.model_name = model_name
+        self.english_output = english_output
+        self.last_language: Optional[str] = None  # detected source language
         self._model = None  # lazy: loading the model is slow + heavy
 
     def _ensure_model(self):
@@ -36,8 +38,14 @@ class WhisperTranscriber:
 
     def transcribe(self, audio_path: str, language: str = "en") -> list[TranscriptSegment]:
         model = self._ensure_model()
-        kwargs = {} if language in ("", "auto") else {"language": language}
+        if self.english_output:
+            # Detect the language; Whisper's "translate" task outputs English
+            # (English audio passes through as a normal transcription).
+            kwargs = {"task": "translate"}
+        else:
+            kwargs = {} if language in ("", "auto") else {"language": language}
         result = model.transcribe(audio_path, **kwargs)
+        self.last_language = result.get("language")
         return [
             TranscriptSegment(start=float(s["start"]), end=float(s["end"]),
                               text=s["text"].strip())
@@ -56,8 +64,10 @@ class FasterWhisperTranscriber:
     _MODELS: dict = {}
     _LOCK = None  # created lazily; guards concurrent first loads
 
-    def __init__(self, model_name: str = "base") -> None:
+    def __init__(self, model_name: str = "base", english_output: bool = False) -> None:
         self.model_name = model_name
+        self.english_output = english_output
+        self.last_language: Optional[str] = None  # detected source language
 
     def _ensure_model(self):
         import threading
@@ -71,6 +81,29 @@ class FasterWhisperTranscriber:
                     self.model_name, device="cpu", compute_type="int8")
             return cls._MODELS[self.model_name]
 
+    def _english(self, model, audio_path: str, preferred: Optional[str]):
+        """Always-English output. Detect the spoken language first (segments
+        are lazy, so nothing is decoded yet): English is transcribed as-is,
+        anything else is translated into English by Whisper itself."""
+        segments, info = model.transcribe(audio_path, language=None,
+                                          vad_filter=True)
+        guessed = getattr(info, "language", None) or "en"
+        detected = guessed
+        prob = float(getattr(info, "language_probability", 1.0) or 0.0)
+        # Short/quiet chunks get shaky guesses (accented English heard as
+        # Hindi, say): trust the configured language when unsure.
+        if prob < 0.5 and preferred:
+            detected = preferred
+        self.last_language = detected
+        if detected == "en":
+            if guessed != "en":  # first pass would decode in the wrong language
+                segments, _ = model.transcribe(audio_path, language="en",
+                                               vad_filter=True)
+            return segments
+        segments, _ = model.transcribe(audio_path, language=detected,
+                                       task="translate", vad_filter=True)
+        return segments
+
     def preload(self) -> None:
         """Load the model now (called in a background thread at app start)."""
         self._ensure_model()
@@ -78,10 +111,14 @@ class FasterWhisperTranscriber:
     def transcribe(self, audio_path: str, language: str = "en") -> list[TranscriptSegment]:
         model = self._ensure_model()
         lang = None if language in ("", "auto") else language
-        # vad_filter drops non-speech audio so silent chunks yield no text
-        # instead of hallucinated filler ("Thanks for watching!" etc.).
-        segments, _info = model.transcribe(audio_path, language=lang,
-                                           vad_filter=True)
+        if self.english_output:
+            segments = self._english(model, audio_path, preferred=lang)
+        else:
+            # vad_filter drops non-speech audio so silent chunks yield no text
+            # instead of hallucinated filler ("Thanks for watching!" etc.).
+            segments, info = model.transcribe(audio_path, language=lang,
+                                              vad_filter=True)
+            self.last_language = getattr(info, "language", lang)
         return [
             TranscriptSegment(start=float(s.start), end=float(s.end),
                               text=s.text.strip())
@@ -200,6 +237,9 @@ def apply_diarization(segments: list[TranscriptSegment], audio_path: str,
 def build_transcriber(config) -> Transcriber:
     """Construct the configured engine, reading keys from the environment."""
     engine = config.get("transcription.engine", "whisper")
+    # Transcript + subtitles always in English: other languages are translated
+    # (local Whisper engines only — Deepgram/AssemblyAI transcribe as spoken).
+    english = bool(config.get("transcription.english_output", True))
     if engine == "deepgram":
         key = config.secret("DEEPGRAM_API_KEY")
         if not key:
@@ -212,6 +252,8 @@ def build_transcriber(config) -> Transcriber:
         return AssemblyAITranscriber(key)
     if engine == "openai_whisper":
         # the original torch-based implementation, kept as a fallback
-        return WhisperTranscriber(config.get("transcription.whisper.model", "base"))
+        return WhisperTranscriber(config.get("transcription.whisper.model", "base"),
+                                  english_output=english)
     # default: local whisper via the fast CTranslate2 backend
-    return FasterWhisperTranscriber(config.get("transcription.whisper.model", "base"))
+    return FasterWhisperTranscriber(config.get("transcription.whisper.model", "base"),
+                                    english_output=english)

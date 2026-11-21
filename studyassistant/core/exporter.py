@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from .session import Session
+from .session import Session, minute_paragraphs
 
 
 def _hms(seconds: float) -> str:
@@ -62,7 +62,7 @@ def to_markdown(session: Session) -> str:
             out.append(sec.get("body", "") + "\n")
 
     if s.summary.key_concepts or s.notes.definitions:
-        out.append("## Key concepts & definitions\n")
+        out.append("## Concepts to learn\n")
         for c in s.summary.key_concepts:
             out.append(f"- {c}")
         for d in s.notes.definitions:
@@ -102,9 +102,9 @@ def to_markdown(session: Session) -> str:
 
     if s.transcript:
         out.append("## Full transcript\n")
-        for seg in s.transcript:
-            who = f"**{seg.speaker}:** " if seg.speaker else ""
-            out.append(f"`{_hms(seg.start)}` {who}{seg.text}")
+        for start, spk, text in minute_paragraphs(s.transcript):
+            who = f"**{spk}:** " if spk else ""
+            out.append(f"`{_hms(start)}` {who}{text}\n")
         out.append("")
 
     return "\n".join(out)
@@ -178,7 +178,7 @@ def export_pdf(session: Session, out_path: Path) -> Path:
         body(sec.get("body", ""))
 
     if s.summary.key_concepts or s.notes.definitions:
-        heading("Key concepts & definitions")
+        heading("Concepts to learn")
         for c in s.summary.key_concepts:
             body(f"- {c}")
         for d in s.notes.definitions:
@@ -189,6 +189,11 @@ def export_pdf(session: Session, out_path: Path) -> Path:
         heading("Action items")
         for a in actions:
             body(f"[ ] {a}")
+
+    if s.notes.key_points:
+        heading("Key points")
+        for k in s.notes.key_points:
+            body(f"- {k}")
 
     if s.summary.follow_up_questions:
         heading("Follow-up questions")

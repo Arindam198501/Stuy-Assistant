@@ -17,15 +17,17 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QInputDialog, QMessageBox, QPushButton,
-    QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QFileDialog, QHBoxLayout, QInputDialog, QMessageBox,
+    QPushButton, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ..config import AppConfig, load_config
 from ..core import exporter, pipeline, summarizer
 from ..core.ocr import OCRResult
 from ..core.session import Session
+from ..core.subtitles import (
+    SAVE_FILTER, VIDEO_FILTER, burn_in, make_subtitles, subtitle_video_file)
 from .ai_panel import AIPanel
 from .floating_indicator import FloatingIndicator
 from .recording_view import RecordingView
@@ -33,9 +35,43 @@ from .review_view import ReviewView
 from .settings_dialog import SettingsDialog
 from .theme import stylesheet
 from .workers import FuncWorker
+from ..utils.windows import exclude_from_capture
 
 _IS_FOLDER = Qt.ItemDataRole.UserRole + 1
 _PATH_ROLE = Qt.ItemDataRole.UserRole
+
+
+class SessionTree(QTreeWidget):
+    """Sidebar tree with drag-and-drop: drag a recording onto a folder to
+    move it there; drop on empty space to move it back to the top level.
+    The actual disk move is done by MainWindow via the ``move_requested``
+    signal — the widget only decides source and destination."""
+
+    move_requested = pyqtSignal(str, str)  # session folder path, dest dir path
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def dropEvent(self, event) -> None:
+        src = self.currentItem()
+        if src is None or src.data(0, _IS_FOLDER):
+            event.ignore()  # only recordings are movable, not folders
+            return
+        target = self.itemAt(event.position().toPoint())
+        if target is not None and not target.data(0, _IS_FOLDER):
+            target = target.parent()  # dropped on a sibling -> its folder
+        dest_dir = target.data(0, _PATH_ROLE) if target is not None else ""
+        # Never let Qt restructure the tree itself — MainWindow moves the
+        # folder on disk and rebuilds the tree from reality.
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()
+        self.move_requested.emit(src.data(0, _PATH_ROLE), dest_dir)
 
 
 class MainWindow(QWidget):
@@ -54,6 +90,8 @@ class MainWindow(QWidget):
         self.last_ocr: OCRResult = OCRResult()
         self.current_session: Session | None = None
         self._worker: FuncWorker | None = None
+        self._burn_worker: FuncWorker | None = None  # 🔥 burn-in, own slot
+        self._burn_cancel = None
         self._qa_worker: FuncWorker | None = None  # live ask-AI calls
         self._live_buffer: list[str] = []  # timestamped live-transcript lines
 
@@ -62,6 +100,18 @@ class MainWindow(QWidget):
         self._build()
         self.record_view.mic_toggle.setChecked(
             bool(config.get("recording.mic_enabled", True)))
+        self.record_view.set_source_defaults(
+            config.get("recording.capture", "screen"),
+            config.get("recording.window_title", ""))
+        self.record_view.video_toggle.setChecked(
+            bool(config.get("recording.screen_video", True)))
+        self.record_view.transcript_toggle.setChecked(
+            bool(config.get("recording.transcribe", True)))
+        # Keep the app + its red-dot indicator out of the screen recording
+        # (and out of slide OCR) while still visible to you.
+        if config.get("app.hide_from_recording", True):
+            exclude_from_capture(self)
+            exclude_from_capture(self.indicator)
         self._live_text.connect(self._on_live_text)
         self._voice_note.connect(self.record_view.append_voice_note)
         self._dictation = None  # active MicDictation while dictating a note
@@ -105,9 +155,13 @@ class MainWindow(QWidget):
         new_rec.clicked.connect(self._show_record_view)
         side.addWidget(new_rec)
 
-        self.tree = QTreeWidget()
-        self.tree.setHeaderHidden(True)
+        self.tree = SessionTree()
         self.tree.itemDoubleClicked.connect(self._open_tree_item)
+        self.tree.move_requested.connect(self._move_session)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree.setToolTip("Right-click a folder to rename or delete it; "
+                             "drag recordings onto folders to organise.")
         side.addWidget(self.tree, 1)
 
         row = QHBoxLayout()
@@ -119,6 +173,14 @@ class MainWindow(QWidget):
         row.addWidget(folder_btn, 1)
         row.addWidget(del_btn)
         side.addLayout(row)
+
+        self.subfile_btn = QPushButton("🎞 Subtitle a video file…")
+        self.subfile_btn.setToolTip(
+            "Pick any video on your computer and save a copy with ENGLISH "
+            "subtitles burned in — other languages are translated. "
+            "The original video isn't changed.")
+        self.subfile_btn.clicked.connect(self._subtitle_file_or_cancel)
+        side.addWidget(self.subfile_btn)
 
         settings_btn = QPushButton("⚙  Settings")
         settings_btn.clicked.connect(self._open_settings)
@@ -161,6 +223,8 @@ class MainWindow(QWidget):
         self.review_view.dictate_toggled.connect(self._on_dictate_toggled)
         self.ai_panel.ask_requested.connect(self._ask_question)
         self.review_view.regenerate_requested.connect(self._generate_summary)
+        self.review_view.subtitles_requested.connect(self._make_subtitles)
+        self.review_view.burn_requested.connect(self._burn_or_cancel)
         self.review_view.export_md_requested.connect(partial(self._export, "md"))
         self.review_view.export_pdf_requested.connect(partial(self._export, "pdf"))
         self.review_view.save_requested.connect(self._save_review_edits)
@@ -176,9 +240,12 @@ class MainWindow(QWidget):
             except Exception:
                 title = folder.name
             item = QTreeWidgetItem([f"🎬 {title}"])
-            item.setToolTip(0, folder.name)
+            item.setToolTip(0, f"{folder.name} — drag onto a folder to move")
             item.setData(0, _PATH_ROLE, str(folder))
             item.setData(0, _IS_FOLDER, False)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled
+                          | Qt.ItemFlag.ItemIsSelectable
+                          | Qt.ItemFlag.ItemIsDragEnabled)
             return item
 
         def is_session(p: Path) -> bool:
@@ -194,6 +261,9 @@ class MainWindow(QWidget):
             fitem = QTreeWidgetItem([f"📁 {folder.name}"])
             fitem.setData(0, _PATH_ROLE, str(folder))
             fitem.setData(0, _IS_FOLDER, True)
+            fitem.setFlags(Qt.ItemFlag.ItemIsEnabled
+                           | Qt.ItemFlag.ItemIsSelectable
+                           | Qt.ItemFlag.ItemIsDropEnabled)
             for sub in sorted(folder.iterdir(), key=lambda p: p.name,
                               reverse=True):
                 if is_session(sub):
@@ -202,6 +272,43 @@ class MainWindow(QWidget):
         for s in sessions:
             self.tree.addTopLevelItem(session_item(s))
         self.tree.expandAll()
+
+    def _move_session(self, src_path: str, dest_dir: str) -> None:
+        """Move a recording's folder into ``dest_dir`` ('' = sessions root)."""
+        src = Path(src_path)
+        dest_parent = Path(dest_dir) if dest_dir else self.config.sessions_dir
+        if not src.exists() or dest_parent == src.parent:
+            return  # vanished, or dropped where it already lives
+        if (self.controller and self.controller.session.folder
+                and Path(self.controller.session.folder) == src):
+            QMessageBox.information(
+                self, "Recording in progress",
+                "This session is being recorded right now — stop it first.")
+            return
+        dest = dest_parent / src.name
+        suffix = 1
+        while dest.exists():  # same timestamp already there: de-collide
+            suffix += 1
+            dest = dest_parent / f"{src.name}_{suffix}"
+        try:
+            shutil.move(str(src), str(dest))
+        except OSError as exc:
+            QMessageBox.critical(self, "Move failed",
+                                 f"{exc}\n(A file may be open or in use.)")
+            return
+        # The session stores absolute paths (e.g. recording.mp4) — repoint
+        # them at the new location.
+        try:
+            session = Session.load(dest)
+            session.recording_path = str(dest / Path(session.recording_path).name)
+            session.save()
+        except Exception:
+            pass  # cosmetic; the files themselves moved fine
+        if (self.current_session and self.current_session.folder
+                and Path(self.current_session.folder) == src):
+            self.current_session = Session.load(dest)
+            self.review_view.load_session(self.current_session)
+        self._refresh_tree()
 
     def _selected_folder(self) -> Path:
         """Folder new recordings go into: the selected folder, the folder of
@@ -238,6 +345,71 @@ class MainWindow(QWidget):
             return
         self._show_review(session)
 
+    def _recording_inside(self, path: Path) -> bool:
+        """Is an active recording writing somewhere under ``path``?"""
+        if not (self.controller and self.controller.session.folder):
+            return False
+        active = Path(self.controller.session.folder)
+        return active == path or path in active.parents
+
+    def _tree_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        from PyQt6.QtWidgets import QMenu
+        self.tree.setCurrentItem(item)
+        menu = QMenu(self)
+        if item.data(0, _IS_FOLDER):
+            menu.addAction("✏  Rename folder",
+                           lambda: self._rename_folder(item))
+            menu.addAction("🗑  Delete folder", self._delete_selected)
+        else:
+            menu.addAction("🗑  Delete recording", self._delete_selected)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _rename_folder(self, item: QTreeWidgetItem) -> None:
+        path = Path(item.data(0, _PATH_ROLE))
+        if self._recording_inside(path):
+            QMessageBox.information(self, "Recording in progress",
+                                    "Stop the recording first.")
+            return
+        name, ok = QInputDialog.getText(self, "Rename folder", "New name:",
+                                        text=path.name)
+        safe = "".join(c for c in name if c.isalnum() or c in " -_").strip()
+        if not ok or not safe or safe == path.name:
+            return
+        new = path.parent / safe
+        if new.exists():
+            QMessageBox.warning(self, "Name taken",
+                                f"'{safe}' already exists.")
+            return
+        try:
+            path.rename(new)
+        except OSError as exc:
+            QMessageBox.critical(self, "Rename failed",
+                                 f"{exc} (a file may be open or in use)")
+            return
+        # Sessions inside store absolute paths — repoint them.
+        for meta in new.glob("*/session.json"):
+            try:
+                s = Session.load(meta.parent)
+                s.recording_path = str(meta.parent
+                                       / Path(s.recording_path).name)
+                s.save()
+            except Exception:
+                pass
+        if (self.current_session and self.current_session.folder
+                and path in [Path(self.current_session.folder)]
+                + list(Path(self.current_session.folder).parents)):
+            moved = new / Path(self.current_session.folder).name
+            try:
+                self.current_session = Session.load(moved)
+                self.review_view.load_session(self.current_session)
+            except Exception:
+                self.current_session = None
+                self._show_record_view()
+        self._refresh_tree()
+
     def _delete_selected(self) -> None:
         item = self.tree.currentItem()
         if item is None:
@@ -245,13 +417,38 @@ class MainWindow(QWidget):
                                     "Select a recording or folder first.")
             return
         path = Path(item.data(0, _PATH_ROLE))
+        if self._recording_inside(path):
+            QMessageBox.information(self, "Recording in progress",
+                                    "Stop the recording first.")
+            return
         if item.data(0, _IS_FOLDER):
-            if any(path.iterdir()):
-                QMessageBox.information(
-                    self, "Folder not empty",
-                    "Delete or move its recordings first.")
-                return
-            path.rmdir()
+            n_sessions = sum(1 for p in path.iterdir()
+                             if (p / "session.json").exists())
+            n_files = sum(1 for p in path.rglob("*") if p.is_file())
+            detail = (f"{n_sessions} recording(s)" if n_sessions
+                      else f"{n_files} file(s)")
+            if n_files:
+                resp = QMessageBox.warning(
+                    self, "Delete folder?",
+                    f"Permanently delete the folder '{path.name}' and "
+                    f"EVERYTHING inside it ({detail})?\n\n"
+                    "This cannot be undone.",
+                    QMessageBox.StandardButton.Yes
+                    | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel)
+                if resp != QMessageBox.StandardButton.Yes:
+                    return
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                QMessageBox.critical(self, "Delete failed",
+                                     f"{exc} (a file may be open or in use)")
+            if (self.current_session and self.current_session.folder
+                    and path in list(Path(
+                        self.current_session.folder).parents)
+                    + [Path(self.current_session.folder)]):
+                self.current_session = None
+                self._show_record_view()
             self._refresh_tree()
             return
         resp = QMessageBox.warning(
@@ -303,6 +500,15 @@ class MainWindow(QWidget):
         self.config = load_config()
         mic_on = self.record_view.mic_toggle.isChecked()
         self.config.raw.setdefault("recording", {})["mic_enabled"] = mic_on
+        # Full desktop or one window — remembered for next time.
+        capture, win_title = self.record_view.capture_choice()
+        screen_video = self.record_view.video_toggle.isChecked()
+        self.config.raw["recording"]["screen_video"] = screen_video
+        transcribe = self.record_view.transcript_toggle.isChecked()
+        self.config.raw["recording"]["transcribe"] = transcribe
+        self.config.raw["recording"]["capture"] = capture
+        if capture == "window":
+            self.config.raw["recording"]["window_title"] = win_title
         self.config.save()
         session = Session.new(self._selected_folder(), title)
         try:
@@ -320,8 +526,17 @@ class MainWindow(QWidget):
         self.ai_panel.set_context_hint("Asking about the live session.")
         self.record_view.bind_elapsed(lambda: self.controller.elapsed)
         self.record_view.set_recording(True)
+        what = ("audio only" if not screen_video else
+                f"window: {win_title}" if capture == "window" else "whole screen")
+        if not transcribe:
+            what += ", no transcript"
+        self.record_view.set_status(f"Recording…  ({what})")
         self._position_indicator()
         self.indicator.show()
+        if self.config.get("app.hide_from_recording", True):
+            # Re-apply in case Qt recreated a native window since launch.
+            exclude_from_capture(self)
+            exclude_from_capture(self.indicator)
 
     def _stop_recording(self) -> None:
         if not self.controller:
@@ -352,7 +567,8 @@ class MainWindow(QWidget):
                 session.user_notes = notes
             ocr = controller.ocr_result
             self.last_ocr = ocr
-            return pipeline.post_process(cfg, session, ocr, prog)
+            return pipeline.post_process(cfg, session, ocr, prog,
+                                         transcribe=controller.transcribe)
 
         self._run_worker(
             work,
@@ -475,11 +691,28 @@ class MainWindow(QWidget):
         else:
             context = ""
 
+        # RAG: exclude the session already fully present in the context.
+        exclude = (str(self.current_session.folder)
+                   if self.current_session and self.current_session.folder
+                   else None)
+        sessions_dir = cfg.sessions_dir
+
+        def work(prog):
+            # Retrieval runs off-thread too — it reads session.json files.
+            past = []
+            try:
+                from ..core.rag import TranscriptIndex
+                past = TranscriptIndex(sessions_dir).search(
+                    question, k=4, exclude=exclude)
+            except Exception:
+                pass
+            return summarizer.answer_question(
+                cfg, question, context, title, on_delta=prog,
+                past_chunks=past)
+
         # prog doubles as the streaming callback: FuncWorker's progress signal
         # delivers each partial answer to the GUI thread as it generates.
-        worker = FuncWorker(
-            lambda prog: summarizer.answer_question(
-                cfg, question, context, title, on_delta=prog))
+        worker = FuncWorker(work)
         worker.progress.connect(self.ai_panel.stream_answer)
         worker.finished_ok.connect(self.ai_panel.show_answer)
         worker.failed.connect(
@@ -490,6 +723,228 @@ class MainWindow(QWidget):
         worker.start()
 
     # ---- summary / export ----------------------------------------------
+    def _burn_or_cancel(self) -> None:
+        """🔥 Burn in subtitles… (or Cancel, while one is running)."""
+        if getattr(self, "_burn_worker", None) is not None:
+            if getattr(self, "_burn_kind", "session") != "session":
+                QMessageBox.information(
+                    self, "Busy", "A video file is being subtitled — wait for "
+                    "it to finish or cancel it from the left panel.")
+                return
+            if self._burn_cancel is not None:
+                self._burn_cancel.set()
+                self.review_view.video_info.setText("Cancelling…")
+            return
+        if not self.current_session or not self.current_session.folder:
+            return
+        session = Session.load(Path(self.current_session.folder))
+        video = Path(session.recording_path)
+        if not video.is_file():
+            video = Path(session.folder) / "recording.mp4"
+        if not video.is_file():
+            return
+        srt = video.with_suffix(".srt")
+        if not srt.is_file():
+            ask = QMessageBox.question(
+                self, "Make subtitles first?",
+                "This recording has no subtitles yet. Make them now "
+                "(transcribing it if needed), then burn them in?")
+            if ask != QMessageBox.StandardButton.Yes:
+                return
+        import re as _re
+        name = _re.sub(r'[\\/:*?"<>|]+', "_", session.title or "").strip() or video.stem
+        start = Path.home() / "Videos"
+        if not start.is_dir():
+            start = Path.home()
+        dest, chosen = QFileDialog.getSaveFileName(
+            self, "Save video with subtitles as",
+            str(start / f"{name} (subtitles).mp4"), SAVE_FILTER)
+        if not dest:
+            return
+        if Path(dest).suffix.lower() not in (".mp4", ".wmv"):
+            dest = str(Path(dest).with_suffix(".wmv" if "wmv" in chosen else ".mp4"))
+        if Path(dest).resolve() == video.resolve():
+            QMessageBox.warning(self, "Choose another name",
+                                "The original recording can't be overwritten.")
+            return
+        import threading as _th
+        cfg = self.config
+        cancel = _th.Event()
+        self._burn_cancel = cancel
+
+        def work(prog):
+            sess = session
+            if not srt.is_file():
+                sess, _srt, _emb = make_subtitles(cfg, sess, prog)
+            return burn_in(video, srt, Path(dest), prog, cancel)
+
+        worker = FuncWorker(work)  # own slot: summary etc. can still run
+        worker.progress.connect(self._on_burn_progress)
+        worker.finished_ok.connect(self._on_burn_done)
+        worker.failed.connect(self._on_burn_failed)
+        self._burn_worker = worker
+        self._burn_kind = "session"
+        self._burn_session_folder = str(session.folder)
+        self.review_view.set_burning(True, "Starting…")
+        worker.start()
+
+    # ---- 🎞 subtitle any video file -------------------------------------
+    def _subtitle_file_or_cancel(self) -> None:
+        if self._burn_worker is not None:
+            if getattr(self, "_burn_kind", "") == "file" and self._burn_cancel:
+                self._burn_cancel.set()
+                self.subfile_btn.setText("Cancelling…")
+            else:
+                QMessageBox.information(
+                    self, "Busy", "Subtitles are being burned into a recording "
+                    "— wait for it to finish or cancel it first.")
+            return
+        start = str(Path.home() / "Videos") if (Path.home() / "Videos").is_dir() else str(Path.home())
+        src, _ = QFileDialog.getOpenFileName(
+            self, "Choose a video to add English subtitles to", start, VIDEO_FILTER)
+        if not src:
+            return
+        src_p = Path(src)
+        # Default to the same kind of file as the original (.wmv stays .wmv).
+        ext = ".wmv" if src_p.suffix.lower() == ".wmv" else ".mp4"
+        dest, chosen = QFileDialog.getSaveFileName(
+            self, "Save the subtitled copy as",
+            str(src_p.with_name(f"{src_p.stem} (English subtitles){ext}")),
+            SAVE_FILTER, "Windows Media video (*.wmv)" if ext == ".wmv"
+            else "MP4 video (*.mp4)")
+        if not dest:
+            return
+        if Path(dest).suffix.lower() not in (".mp4", ".wmv"):
+            dest = str(Path(dest).with_suffix(".wmv" if "wmv" in chosen else ".mp4"))
+        if Path(dest).resolve() == src_p.resolve():
+            QMessageBox.warning(self, "Choose another name",
+                                "The original video can't be overwritten.")
+            return
+        import threading as _th
+        cfg = self.config
+        cancel = _th.Event()
+        self._burn_cancel = cancel
+        worker = FuncWorker(
+            lambda prog: subtitle_video_file(cfg, src_p, Path(dest), prog, cancel))
+        worker.progress.connect(self._on_subfile_progress)
+        worker.finished_ok.connect(self._on_subfile_done)
+        worker.failed.connect(self._on_subfile_failed)
+        self._burn_worker = worker
+        self._burn_kind = "file"
+        self.subfile_btn.setText("✖ Cancel — starting…")
+        self.subfile_btn.setToolTip(f"Subtitling {src_p.name}. Click to cancel.")
+        worker.start()
+
+    def _on_subfile_progress(self, msg: str) -> None:
+        if self._burn_cancel is not None and self._burn_cancel.is_set():
+            return
+        short = (msg.replace("Burning in subtitles…", "burning")
+                    .split(" — ")[0].split(" (")[0].rstrip("…"))
+        self.subfile_btn.setText(f"✖ Cancel — {short}")
+
+    def _subfile_finished(self) -> None:
+        self._burn_worker = None
+        self._burn_cancel = None
+        self._burn_kind = ""
+        self.subfile_btn.setText("🎞 Subtitle a video file…")
+        self.subfile_btn.setToolTip(
+            "Pick any video on your computer and save a copy with ENGLISH "
+            "subtitles burned in — other languages are translated. "
+            "The original video isn't changed.")
+
+    def _on_subfile_done(self, result) -> None:
+        dest, srt, source = result
+        self._subfile_finished()
+        names = {"ja": "Japanese", "hi": "Hindi", "zh": "Chinese", "ko": "Korean",
+                 "fr": "French", "de": "German", "es": "Spanish", "ta": "Tamil",
+                 "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu"}
+        lang = (f"\n\nSpoken language detected: {names.get(source, source)} — "
+                "translated to English." if source and source != "en" else "")
+        box = QMessageBox(self)
+        box.setWindowTitle("English subtitles added")
+        box.setText(f"Saved:\n{dest}\n\nAlso saved {Path(srt).name} beside it."
+                    + lang)
+        show = box.addButton("📂 Show in folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is show:
+            import subprocess as _sp, sys as _sys
+            if _sys.platform.startswith("win"):
+                _sp.Popen(f'explorer /select,"{dest}"')
+
+    def _on_subfile_failed(self, err: str) -> None:
+        self._subfile_finished()
+        if err:
+            QMessageBox.warning(self, "Couldn't add subtitles", err)
+
+    def _burn_view_active(self) -> bool:
+        cs = self.current_session
+        return bool(cs and str(cs.folder) == getattr(self, "_burn_session_folder", ""))
+
+    def _on_burn_progress(self, msg: str) -> None:
+        if self._burn_view_active():
+            self.review_view.video_info.setText(msg)
+
+    def _burn_finished(self) -> None:
+        self._burn_worker = None
+        self._burn_cancel = None
+        self._burn_kind = ""
+        self.review_view.set_burning(False)
+
+    def _on_burn_done(self, dest) -> None:
+        self._burn_finished()
+        box = QMessageBox(self)
+        box.setWindowTitle("Video with subtitles saved")
+        box.setText(f"Saved:\n{dest}\n\nThe subtitles are part of the picture, "
+                    "so they show in any player.")
+        show = box.addButton("📂 Show in folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is show:
+            import subprocess as _sp, sys as _sys
+            if _sys.platform.startswith("win"):
+                _sp.Popen(f'explorer /select,"{dest}"')
+
+    def _on_burn_failed(self, err: str) -> None:
+        self._burn_finished()
+        if err:  # BurnCancelled has an empty message
+            QMessageBox.warning(self, "Burn-in failed", err)
+        else:
+            self.review_view.video_info.setText("Burn-in cancelled.")
+
+    def _make_subtitles(self) -> None:
+        """CC: transcribe if needed, then write recording.srt next to the
+        video and embed it as a subtitle track."""
+        if not self.current_session or not self.current_session.folder:
+            return
+        session = Session.load(Path(self.current_session.folder))
+        self.current_session = session
+        cfg = self.config
+        self.review_view.set_busy(True, "Making subtitles…")
+
+        def done(result) -> None:
+            sess, srt, embedded = result
+            self.review_view.set_busy(False)
+            self._refresh_tree()
+            self._show_review(sess)
+            QMessageBox.information(
+                self, "Subtitles ready",
+                f"Saved {srt.name} next to the video.\n\n"
+                + ("They're also built into the video as a CC track — turn "
+                   "them on in your player's subtitles menu if they don't "
+                   "show.\n\n" if embedded else
+                   "Players like VLC and Windows Media Player show them "
+                   "automatically.\n\n")
+                + "Press ▶ Play recording to watch.")
+
+        self._run_worker(
+            lambda prog: make_subtitles(cfg, session, prog),
+            on_done=done,
+            on_status=lambda m: self.review_view.set_busy(True, m),
+            on_fail=lambda e: (self.review_view.set_busy(False),
+                               QMessageBox.warning(self, "Subtitles failed", e)),
+        )
+
     def _generate_summary(self) -> None:
         if not self.current_session:
             return
@@ -586,6 +1041,17 @@ class MainWindow(QWidget):
         self.indicator.move(screen.right() - 170, screen.top() + 20)
 
     def closeEvent(self, event) -> None:
+        if self._burn_worker is not None:
+            ask = QMessageBox.question(
+                self, "Burn-in still running",
+                "Subtitles are still being burned into a video copy. Stop it "
+                "and close? (Your original recording is not affected.)")
+            if ask != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            if self._burn_cancel is not None:
+                self._burn_cancel.set()
+            self._burn_worker.wait(15000)  # ffmpeg is stopped, part file removed
         self._restore_mic()
         if self.controller:
             # Closing mid-recording: still keep the recording AND the live

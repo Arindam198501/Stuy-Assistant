@@ -18,9 +18,25 @@ class FuncWorker(QThread):
     finished_ok = pyqtSignal(object)
     failed = pyqtSignal(str)
 
+    # Every started worker stays referenced here until its thread has REALLY
+    # ended (QThread.finished). finished_ok/failed are delivered while run()
+    # is still returning, so a caller that drops its reference in those slots
+    # (or starts another job in the same slot) would otherwise get the
+    # QThread garbage-collected mid-run — Qt then aborts the whole app with
+    # "QThread: Destroyed while thread is still running".
+    _alive: set = set()
+
     def __init__(self, fn: Callable) -> None:
         super().__init__()
         self._fn = fn
+        self.finished.connect(self._release)
+
+    def start(self, *args) -> None:
+        FuncWorker._alive.add(self)
+        super().start(*args)
+
+    def _release(self) -> None:
+        FuncWorker._alive.discard(self)
 
     def run(self) -> None:
         try:

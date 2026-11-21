@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ..utils.platform_ffmpeg import NO_WINDOW, ffmpeg_path
+from ..utils.windows import window_region
 from .dictation import PauseNoteTaker
 from .live_transcribe import LiveTranscriber
 from .loopback import LoopbackRecorder
@@ -37,10 +38,36 @@ class RecordingController:
         # [start, end] elapsed ranges where the user paused transcription.
         self.pause_ranges: list[list[float]] = []
         self._pause_started: Optional[float] = None
-        region = (config.get("recording.region")
-                  if config.get("recording.capture") == "region" else None)
+        # What to record: the full desktop, a fixed region from config.yaml,
+        # or one app window (recorded as its on-screen area — see
+        # utils/windows.py). OCR and notes use the same area automatically.
+        capture = config.get("recording.capture", "screen")
+        # "Screen video" switch: off = audio only (no screen video, no slide
+        # OCR); transcript, notes and summary are unaffected.
+        self.screen_video = bool(config.get("recording.screen_video", True))
+        session.has_video = self.screen_video
+        region = None
+        if not self.screen_video:
+            pass
+        elif capture == "region":
+            region = config.get("recording.region")
+        elif capture == "window":
+            win_title = config.get("recording.window_title", "") or ""
+            region = window_region(win_title, bring_to_front=True)
+            if region is None:
+                raise RuntimeError(
+                    f"Couldn't find the window \"{win_title}\". Make sure it is "
+                    "open, then pick it again from the Record list "
+                    "(or choose Full desktop).")
+        self.capture_region = region
 
-        self.live_enabled = bool(config.get("transcription.live_enabled", False))
+        # "Transcript" switch: off = record only (video + audio). No live
+        # transcript, slide OCR, notes or summary — subtitles/transcript can
+        # be made later from the review screen.
+        self.transcribe = bool(config.get("recording.transcribe", True))
+        session.transcribed = self.transcribe
+        self.live_enabled = self.transcribe and bool(
+            config.get("transcription.live_enabled", False))
         seg_secs = int(config.get("transcription.live_segment_seconds", 10))
         live_dir = str(Path(session.folder) / "live") if self.live_enabled else None
 
@@ -79,6 +106,7 @@ class RecordingController:
             system_audio_device=sys_device,
             live_segment_dir=live_dir,
             live_segment_time=seg_secs,
+            video=self.screen_video,
         )
         self.markers = MarkerManager(clock=lambda: self.recorder.elapsed)
 
@@ -103,7 +131,8 @@ class RecordingController:
             except Exception:
                 self._live = None
         self._ocr: Optional[ScreenOCRWorker] = None
-        if config.get("ocr.enabled", True):
+        if (self.screen_video and self.transcribe
+                and config.get("ocr.enabled", True)):
             self._ocr = ScreenOCRWorker(
                 Path(session.folder) / "ocr",
                 clock=lambda: self.recorder.elapsed,
@@ -211,7 +240,9 @@ class RecordingController:
         self.session.duration = duration
         self.session.paused_ranges = list(self.pause_ranges)
         self.session.markers = list(self.markers.markers)
-        self.session.language = self.config.get("transcription.language", "en")
+        self.session.language = ("en" if self.config.get(
+            "transcription.english_output", True)
+            else self.config.get("transcription.language", "en"))
         self.session.save()
         return self.session
 
@@ -280,8 +311,39 @@ def _remux_with_mixed_audio(video_path: str, mixed_audio: str) -> None:
         tmp.unlink()
 
 
+def transcribe_audio(config, session: Session, audio_path: str,
+                     say: Callable[[str], None]) -> list:
+    """Run the configured transcriber on ``audio_path`` (+ optional speaker
+    diarization) and drop speech from paused stretches."""
+    english = bool(config.get("transcription.english_output", True))
+    say("Transcribing (this can take a while)…" if not english else
+        "Transcribing in English — translating if another language is spoken "
+        "(this can take a while)…")
+    transcriber = build_transcriber(config)
+    segments = transcriber.transcribe(
+        audio_path, language=config.get("transcription.language", "en"))
+    session.source_language = getattr(transcriber, "last_language", "") or ""
+    if english:
+        session.language = "en"  # the text is English, whatever was spoken
+    # Optional diarization for engines that don't already provide speakers.
+    if (config.get("transcription.diarization.enabled", False)
+            and segments and segments[0].speaker is None):
+        say("Identifying speakers…")
+        token = config.secret("HUGGINGFACE_TOKEN") or ""
+        segments = apply_diarization(segments, audio_path, token)
+    # Honour transcription pauses: drop segments whose midpoint falls in a
+    # paused range (that speech went to voice notes instead).
+    if session.paused_ranges:
+        def _paused(seg) -> bool:
+            mid = (seg.start + seg.end) / 2
+            return any(a <= mid <= b for a, b in session.paused_ranges)
+        segments = [s for s in segments if not _paused(s)]
+    return segments
+
+
 def post_process(config, session: Session, ocr_result: OCRResult,
-                 progress: Optional[Callable[[str], None]] = None) -> Session:
+                 progress: Optional[Callable[[str], None]] = None,
+                 transcribe: bool = True) -> Session:
     """Transcribe, extract notes, and store OCR text. (No LLM call here — the
     summary is triggered separately so the user controls when it runs / costs.)
     """
@@ -302,26 +364,16 @@ def post_process(config, session: Session, ocr_result: OCRResult,
         # Also fold the system audio back into the saved MP4 for playback.
         _remux_with_mixed_audio(session.recording_path, audio_path)
 
+    # Video only (Transcript switch off): keep the recording, skip the rest.
+    if not transcribe:
+        session.transcribed = False
+        session.save()
+        say("Done.")
+        return session
+
     # 2) transcription
     if has_audio:
-        say("Transcribing (this can take a while)…")
-        transcriber = build_transcriber(config)
-        segments = transcriber.transcribe(
-            audio_path, language=config.get("transcription.language", "en"))
-        # Optional diarization for engines that don't already provide speakers.
-        if (config.get("transcription.diarization.enabled", False)
-                and segments and segments[0].speaker is None):
-            say("Identifying speakers…")
-            token = config.secret("HUGGINGFACE_TOKEN") or ""
-            segments = apply_diarization(segments, audio_path, token)
-        # Honour transcription pauses: drop segments whose midpoint falls in a
-        # paused range (that speech went to voice notes instead).
-        if session.paused_ranges:
-            def _paused(seg) -> bool:
-                mid = (seg.start + seg.end) / 2
-                return any(a <= mid <= b for a, b in session.paused_ranges)
-            segments = [s for s in segments if not _paused(s)]
-        session.transcript = segments
+        session.transcript = transcribe_audio(config, session, audio_path, say)
     else:
         say("No audio track found — skipping transcription.")
 
@@ -343,9 +395,24 @@ def run_summary(config, session: Session, ocr_text: str = "",
                 progress: Optional[Callable[[str], None]] = None) -> Session:
     """Run the LLM summary and persist it. Safe to call repeatedly (regenerate)."""
     if progress:
+        progress("Searching past recordings…")
+    # RAG: pull excerpts of earlier sessions related to this one, so the
+    # summary can note continuity ("continues the topic from …").
+    past_context = ""
+    try:
+        from .rag import TranscriptIndex, format_chunks
+        seed = (session.title + " "
+                + " ".join(s.text for s in session.transcript[:25]))[:1500]
+        hits = TranscriptIndex(config.sessions_dir).search(
+            seed, k=3, exclude=str(session.folder) if session.folder else None)
+        past_context = format_chunks(hits, limit_each=350)
+    except Exception:
+        pass  # retrieval is best-effort; the summary works without it
+    if progress:
         progress("Generating AI summary…")
     session.summary = generate_summary(
-        config, session.title, session.transcript, session.markers, ocr_text)
+        config, session.title, session.transcript, session.markers, ocr_text,
+        past_context=past_context)
     session.save()
     if progress:
         progress("Summary ready.")

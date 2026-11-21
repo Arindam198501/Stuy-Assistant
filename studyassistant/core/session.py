@@ -37,6 +37,30 @@ class TranscriptSegment:
     speaker: Optional[str] = None
 
 
+def minute_paragraphs(segments, minutes: int = 1) -> list[tuple[float, Optional[str], str]]:
+    """Join transcript pieces into readable paragraphs: one per minute of
+    the recording (a new paragraph also starts when the speaker changes).
+    Returns (start_seconds, speaker, text) per paragraph. The stored segments
+    are untouched — this is only how the transcript is *shown*."""
+    span = max(1, int(minutes)) * 60
+    out: list[tuple[float, Optional[str], str]] = []
+    cur_bucket, cur_spk, cur_start, parts = None, None, 0.0, []
+    for seg in segments:
+        text = (seg.text or "").strip()
+        if not text:
+            continue
+        bucket = int(seg.start // span)
+        if parts and (bucket != cur_bucket or seg.speaker != cur_spk):
+            out.append((cur_start, cur_spk, " ".join(parts)))
+            parts = []
+        if not parts:
+            cur_bucket, cur_spk, cur_start = bucket, seg.speaker, seg.start
+        parts.append(text)
+    if parts:
+        out.append((cur_start, cur_spk, " ".join(parts)))
+    return out
+
+
 @dataclass
 class Notes:
     """Structured notes extracted from the transcript + OCR."""
@@ -72,6 +96,15 @@ class Session:
     # the final transcript excludes speech inside these ranges.
     paused_ranges: list = field(default_factory=list)
     summary: Summary = field(default_factory=Summary)
+    # False when "Screen video" was off: the recording is audio only (with a
+    # blank picture), so the review screen offers no video playback.
+    has_video: bool = True
+    # False when recorded with the Transcript switch off (video only). The
+    # transcript can still be made later with "Make subtitles".
+    transcribed: bool = True
+    # Language that was spoken, as detected by Whisper (e.g. "ja"). The
+    # transcript itself is English when english_output is on.
+    source_language: str = ""
 
     # populated at runtime, not serialised:
     folder: Optional[Path] = field(default=None, compare=False, repr=False)
@@ -107,10 +140,7 @@ class Session:
             json.dump(self.to_dict(), fh, indent=2, ensure_ascii=False)
         # Also drop a plain-text transcript for quick reading / grepping.
         if self.transcript:
-            with open(self.folder / "transcript.txt", "w", encoding="utf-8") as fh:
-                for seg in self.transcript:
-                    who = f"[{seg.speaker}] " if seg.speaker else ""
-                    fh.write(f"{_fmt(seg.start)} {who}{seg.text}\n")
+            write_transcript_txt(self.transcript, self.folder / "transcript.txt")
 
     @staticmethod
     def load(folder: Path) -> "Session":
@@ -128,9 +158,20 @@ class Session:
             user_notes=data.get("user_notes", ""),
             paused_ranges=data.get("paused_ranges", []),
             summary=Summary(**data.get("summary", {})),
+            has_video=data.get("has_video", True),
+            transcribed=data.get("transcribed", True),
+            source_language=data.get("source_language", ""),
         )
         s.folder = folder
         return s
+
+
+def write_transcript_txt(segments, path) -> None:
+    """Plain-text transcript, one paragraph per minute, blank line between."""
+    with open(path, "w", encoding="utf-8") as fh:
+        for start, spk, text in minute_paragraphs(segments):
+            who = f"[{spk}] " if spk else ""
+            fh.write(f"{_fmt(start)} {who}{text}\n\n")
 
 
 def _fmt(seconds: float) -> str:

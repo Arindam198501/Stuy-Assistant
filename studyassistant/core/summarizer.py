@@ -17,7 +17,11 @@ _SYSTEM = (
     "You are a meticulous study assistant. You read a transcript of a lecture or "
     "meeting (with timestamps and any on-screen text) and produce structured study "
     "notes. Be accurate and concise; never invent facts that aren't supported by "
-    "the transcript."
+    "the transcript — EXCEPT in key_concepts, where you should TEACH: identify "
+    "the terms, techniques and ideas mentioned in the session that are worth "
+    "learning, and explain each one in plain language using your general "
+    "knowledge, so the reader actually learns the concept rather than just "
+    "recalling that it came up."
 )
 
 # We ask for a fixed JSON schema so parsing is provider-independent.
@@ -25,10 +29,11 @@ _SCHEMA_HINT = """Return ONLY valid JSON (no markdown fences) with this shape:
 {
   "overview": "3-5 sentence overview",
   "sections": [{"time": "HH:MM:SS", "title": "...", "body": "2-4 sentences"}],
-  "key_concepts": ["concept: short definition", ...],
+  "key_concepts": ["Term name: two or three plain-language sentences that teach this concept from general knowledge, plus how it came up in the session.", ...],
   "action_items": ["...", ...],
   "follow_up_questions": ["...", ...]
-}"""
+}
+key_concepts entries are plain STRINGS (not objects): the term's name, a colon, then the teaching explanation. Pick the 4-8 most learning-worthy terms that actually appeared in the transcript (technical terms, named methods, jargon — even mentioned only in passing). Only terms from the transcript — never invent or import terms from elsewhere."""
 
 
 class LLMProvider(Protocol):
@@ -121,7 +126,8 @@ def build_provider(config) -> LLMProvider:
 
 
 def _build_prompt(title: str, transcript: list[TranscriptSegment],
-                  markers: list[Marker], ocr_text: str) -> str:
+                  markers: list[Marker], ocr_text: str,
+                  past_context: str = "") -> str:
     lines = [f"SESSION TITLE: {title}", "", "TRANSCRIPT (timestamped):"]
     for seg in transcript:
         who = f"{seg.speaker}: " if seg.speaker else ""
@@ -138,24 +144,58 @@ def _build_prompt(title: str, transcript: list[TranscriptSegment],
         lines += [f"[{_hms(m.timestamp)}] {m.label} ({m.kind})" for m in markers]
     if ocr_text.strip():
         lines += ["", "ON-SCREEN TEXT (OCR, may be noisy):", ocr_text[:4000]]
+    if past_context.strip():
+        lines += ["", "RELATED EXCERPTS FROM THE USER'S PAST RECORDINGS "
+                      "(for continuity — if clearly related, mention the "
+                      "connection in the overview, citing the recording "
+                      "title; otherwise ignore):", past_context[:2500]]
     lines += ["", _SCHEMA_HINT]
     return "\n".join(lines)
 
 
+def _normalize_concepts(items, transcript_text: str) -> list[str]:
+    """Coerce key_concepts into 'Term: explanation' strings and drop entries
+    whose term never occurs in the transcript (small local models sometimes
+    return objects instead of strings, or import terms from the prompt's own
+    example rather than the session)."""
+    out: list[str] = []
+    for item in items or []:
+        if isinstance(item, dict):
+            out.extend(f"{k}: {v}" for k, v in item.items())
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif item is not None:
+            out.append(str(item))
+    low = transcript_text.lower()
+    if low:
+        def mentioned(entry: str) -> bool:
+            term = entry.split(":", 1)[0]
+            words = [w for w in re.findall(r"[A-Za-z0-9]+", term) if len(w) >= 3]
+            return any(w.lower() in low for w in words) if words else True
+        kept = [e for e in out if mentioned(e)]
+        if kept:  # never filter down to nothing over a heuristic
+            out = kept
+    return out
+
+
 def generate_summary(config, title: str, transcript: list[TranscriptSegment],
-                     markers: list[Marker], ocr_text: str = "") -> Summary:
+                     markers: list[Marker], ocr_text: str = "",
+                     past_context: str = "") -> Summary:
     """Run the configured LLM and parse its JSON into a Summary."""
     provider = build_provider(config)
-    user = _build_prompt(title, transcript, markers, ocr_text)
+    user = _build_prompt(title, transcript, markers, ocr_text, past_context)
     raw = provider.complete(_SYSTEM, user,
                             temperature=float(config.get("llm.temperature", 0.3)))
     data = _parse_json(raw)
+    transcript_text = " ".join(seg.text for seg in transcript)
     return Summary(
         overview=data.get("overview", ""),
         sections=data.get("sections", []),
-        key_concepts=data.get("key_concepts", []),
-        action_items=data.get("action_items", []),
-        follow_up_questions=data.get("follow_up_questions", []),
+        key_concepts=_normalize_concepts(data.get("key_concepts", []),
+                                         transcript_text),
+        action_items=[str(a) for a in data.get("action_items", []) or []],
+        follow_up_questions=[str(q) for q
+                             in data.get("follow_up_questions", []) or []],
     )
 
 
@@ -166,6 +206,10 @@ _QA_SYSTEM = (
     "- If the question is about the session ('what did they say about…', "
     "'when is the exam', 'summarize so far'), answer from the transcript and "
     "never invent things that were not said.\n"
+    "- A PAST RECORDINGS section may contain excerpts retrieved from the "
+    "user's earlier recorded sessions. Use them when they answer the "
+    "question, and say which recording the information came from (by its "
+    "title). Do not confuse past recordings with the current session.\n"
     "- Any other question ('what is a token?', 'explain X') answer directly "
     "from your general knowledge, like a normal assistant. Use the session "
     "as context when it helps (e.g. explain a term the way it was used in "
@@ -175,8 +219,12 @@ _QA_SYSTEM = (
 
 
 def answer_question(config, question: str, transcript_text: str,
-                    title: str = "", on_delta=None) -> str:
+                    title: str = "", on_delta=None,
+                    past_chunks=None) -> str:
     """Answer a user question, with the session transcript as context.
+
+    ``past_chunks`` (from rag.TranscriptIndex.search) adds retrieved excerpts
+    of earlier recordings, so questions can span the whole session history.
 
     Used mid-recording, so it must feel fast: the transcript is capped (on
     CPU, prompt processing dominates latency), answers are token-capped, and
@@ -185,9 +233,15 @@ def answer_question(config, question: str, transcript_text: str,
     """
     provider = build_provider(config)
     context = transcript_text[-4000:]
+    past = ""
+    if past_chunks:
+        from .rag import format_chunks
+        past = ("\n\nPAST RECORDINGS (retrieved excerpts from the user's "
+                "earlier sessions):\n" + format_chunks(past_chunks))
     user = (f"SESSION TITLE: {title}\n\n"
-            f"<transcript>\n{context}\n</transcript>\n\n"
-            f"QUESTION ABOUT THIS SESSION: {question}")
+            f"<transcript>\n{context}\n</transcript>"
+            f"{past}\n\n"
+            f"QUESTION: {question}")
     temp = float(config.get("llm.temperature", 0.3))
     if on_delta is not None and hasattr(provider, "stream_complete"):
         return provider.stream_complete(

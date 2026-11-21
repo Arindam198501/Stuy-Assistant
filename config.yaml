@@ -1,9 +1,14 @@
 app:
+  hide_from_recording: true
   sessions_dir: ./sessions
   theme: dark
   default_export_dir: ''
 recording:
-  capture: screen
+  screen_video: true
+  transcribe: true
+  capture: window
+  window_title: Japanese Story | A "Rainy" Day in Tokyo!? ☔ | N5 N4 Listening Practice
+    - YouTube - Google Chrome
   region:
     x: 0
     y: 0
@@ -18,7 +23,7 @@ transcription:
   engine: whisper
   language: en
   whisper:
-    model: base
+    model: medium
   diarization:
     enabled: false
   live_enabled: true
@@ -42,3 +47,5 @@ llm:
 hotkeys:
   marker: ctrl+m
   stop_recording: ctrl+shift+s
+subtitles:
+  embed_in_video: true

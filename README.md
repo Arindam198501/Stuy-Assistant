@@ -14,7 +14,16 @@ for the summary — and you can avoid even that by using a local model via Ollam
 
 ## Features
 
-- **Screen + audio recording** — full screen or a region, mic + system audio, to MP4 (via ffmpeg).
+- **Screen + audio recording** — full desktop, a fixed region, or **one app window** (pick it from the *Record* list above Start), mic + system audio, to MP4 (via ffmpeg). Window mode records that window's area of the screen, so it works with Chrome/Zoom/Teams (no black frames); keep the window in place and on top while recording. Live transcript, slide OCR, notes and summary work the same in every mode.
+- **Screen video on/off** — the *🖥 Screen video* switch next to Mic. On: records the whole screen (or the window picked in *Record*) as video. Off: audio only; transcript, notes and summary work the same (slide OCR is skipped).
+- **App hidden from the recording** — Study Assistant and its red-dot indicator stay visible to you but never appear in the video or the slide OCR (Windows 10 2004+; turn off with `app.hide_from_recording: false`).
+- **Play / save the video** — in a session's review screen: *▶ Play recording*, *📂 Show in folder*, *⬇ Save video as…* (copy it anywhere).
+- **Transcript-only sessions** — sessions recorded with *Screen video* off show *Transcript only*; Play / Save video are disabled for them.
+- **Record only (no transcript)** — untick *📝 Transcript* next to Mic/Screen video to record just the video + audio: no live transcript, slide OCR, notes or summary.
+- **Subtitles** — *CC Make subtitles* on a recording's page writes `recording.srt` next to the video (VLC / Windows Media Player load it automatically) and builds it into the MP4 as a CC track (`subtitles.embed_in_video`). Video-only recordings are transcribed first. *Save video as…* copies the .srt too.
+- **Burn in subtitles** — *🔥 Burn in subtitles…* on a recording's page saves a COPY of the video with the subtitles drawn into the picture, so they show in every player (classic Windows Media Player, phones, WhatsApp). The original is kept; progress % and Cancel are shown. Only for finished recordings — never during recording. Takes roughly 5–15 min per hour of video. Needs an ffmpeg build with libass (the Gyan full/essentials builds have it).
+- **Always-English transcript & subtitles** — with *Settings → Output language: Always English* (on by default, `transcription.english_output`), English speech is transcribed as normal and any other language (Japanese, Hindi…) is detected and **translated into English** by Whisper — live feed, transcript, notes, summary and subtitles alike. The session page shows e.g. *translated from Japanese*. Local Whisper engines only; use the `small`/`medium` model for good translation.
+- **🎞 Subtitle a video file…** (left panel) — pick ANY video on your computer (mp4, wmv, mkv, mov, avi, webm…), and a copy — MP4 or WMV — is saved with **English subtitles burned in** (speech in other languages is translated), plus an English .srt beside it. The original is untouched; progress and Cancel are on the button.
 - **Floating recording indicator** — a small draggable always-on-top red-dot + timer pill.
 - **Transcription** — local **Whisper** by default; **Deepgram** / **AssemblyAI** swappable in `config.yaml`. Optional **live (streaming) transcription** shows the transcript in the feed while the call is still running.
 - **Speaker diarization** — built-in for Deepgram/AssemblyAI; optional **pyannote** for Whisper.
