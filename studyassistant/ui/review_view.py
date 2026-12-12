@@ -33,6 +33,7 @@ class ReviewView(QWidget):
     dictate_toggled = pyqtSignal(bool)  # True = start voice note, False = stop
     subtitles_requested = pyqtSignal()  # CC: make/update subtitles
     burn_requested = pyqtSignal()       # burn subtitles into a video copy
+    edit_video_requested = pyqtSignal()  # ✂ cut / split / merge this video
     _copy_done = pyqtSignal(str, str)   # (destination, error) from copy thread
 
     def __init__(self) -> None:
@@ -76,6 +77,13 @@ class ReviewView(QWidget):
         video_bar.addWidget(self.play_btn)
         video_bar.addWidget(self.folder_btn)
         video_bar.addWidget(self.save_video_btn)
+        self.edit_video_btn = QPushButton("✂ Edit video…")
+        self.edit_video_btn.setToolTip(
+            "Delete a portion, keep only a part, split into pieces, or merge "
+            "with other videos. The original recording is kept; the result "
+            "can be added to your recordings (with its transcript).")
+        self.edit_video_btn.clicked.connect(self.edit_video_requested.emit)
+        video_bar.addWidget(self.edit_video_btn)
         self.subs_btn = QPushButton("CC Make subtitles")
         self.subs_btn.setToolTip(
             "Make subtitles for this video from its transcript (transcribing "

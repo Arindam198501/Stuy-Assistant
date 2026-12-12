@@ -59,6 +59,7 @@ class ScreenOCRWorker:
         self.result = OCRResult()
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._paused = threading.Event()  # recording paused: don't sample
 
         # Honour an explicit tesseract path if provided.
         if _OCR_OK and os.getenv("TESSERACT_CMD"):
@@ -70,6 +71,12 @@ class ScreenOCRWorker:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+
+    def set_paused(self, paused: bool) -> None:
+        if paused:
+            self._paused.set()
+        else:
+            self._paused.clear()
 
     def stop(self) -> OCRResult:
         self._stop.set()
@@ -84,6 +91,9 @@ class ScreenOCRWorker:
         with mss.mss() as sct:
             monitor = self._monitor(sct)
             while not self._stop.is_set():
+                if self._paused.is_set():
+                    self._stop.wait(self.interval)
+                    continue
                 try:
                     shot = sct.grab(monitor)
                     img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")

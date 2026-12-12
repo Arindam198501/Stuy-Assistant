@@ -170,10 +170,26 @@ AI summaries — with all processing on your own machine. July 2026.</p>
 
 <h3>Controls available while recording</h3>
 <ul>
+  <li><b>⏸ Pause recording</b> — captures NOTHING until Resume: no screen, mic or system audio. ffmpeg can't pause a live capture, so pausing finishes the current part and resuming starts a new one; on Stop the parts are joined losslessly (stream copy) into the single <span class="tag">recording.mp4</span>. The system-audio capture and slide OCR pause in step, and the recording clock freezes, so the paused stretch simply doesn't exist in the video, the transcript, subtitles or any timestamp. The floating indicator turns amber while paused.</li>
   <li><b>⏸ Pause transcription</b> — the recording continues, but the paused stretch is excluded from the transcript. While paused, anything YOU say on the mic is transcribed into your notes instead (voice notes), a media play/pause key is sent so videos stop playing, and an <b>echo filter</b> compares your voice notes against what the speakers were playing (via the loopback transcript) and strips sentences that are really speaker bleed.</li>
   <li><b>🎙 Mic checkbox</b> — before Start it decides whether your voice is recorded at all; during recording it becomes a true device-level MUTE (other apps like Zoom go silent too), auto-unmuted when the recording stops.</li>
   <li><b>My notes pad</b> — type freely under the live feed; saved into the session automatically on Stop. On a finished recording, <b>🎤 Dictate note</b> lets you speak a note straight into My Notes.</li>
 </ul>
+
+<h3>Editing videos — cut, split, merge (🎬 Edit videos / ✂ Edit video…)</h3>
+<p>One window, three tools, for recordings or any video file (reads .mp4, <b>.wmv</b>,
+.mkv, .mov, .avi…; saves .mp4 or <b>.wmv</b>). All built on one ffmpeg primitive —
+<i>write a file holding only some time ranges of a source, joined in order</i>:</p>
+<ul>
+  <li><b>Cut</b> — <i>delete</i> one or more portions (the rest is joined seamlessly) or <i>keep only</i> a portion (trim). Cuts re-encode so they are exact to the frame; a lossless stream-copy cut can only start on a keyframe, and recordings have one only every ~17 s.</li>
+  <li><b>Split</b> — at given times, into N equal parts, or every N minutes.</li>
+  <li><b>Merge</b> — joins losslessly when every input has the identical format (codec, profile, pixel format, size, frame rate, audio); otherwise normalises everything to the first video's size and frame rate (letterboxed, never stretched) and re-encodes. Inputs without sound get matching silence.</li>
+</ul>
+<p>Results go to a file, or into the recordings library as a new recording beside the
+source. From a transcribed recording the <b>transcript is carried over and remapped</b>
+to the edited timeline (speech in deleted portions dropped, later speech shifted), so the
+new recording can be summarised or asked about immediately. Originals are never changed;
+jobs run in the background with progress and Cancel.</p>
 
 <h2>4. How the AI features work (Ollama + llama3.2)</h2>
 <p>One local model — <b>llama3.2, a 3-billion-parameter model served by Ollama at
@@ -320,6 +336,7 @@ cloud LLM.</p>
   <tr><td><span class="tag">core/pipeline.py</span></td><td>Orchestrates a recording session and the post-stop processing.</td></tr>
   <tr><td><span class="tag">core/summarizer.py</span></td><td>LLM provider abstraction (Ollama/OpenAI/Anthropic), summary generation with teaching concepts, Q&amp;A with streaming, model keep-alive.</td></tr>
   <tr><td><span class="tag">core/rag.py</span></td><td>BM25 index over all recordings' transcripts + notes; powers cross-recording retrieval for the AI Prompt and summaries.</td></tr>
+  <tr><td><span class="tag">core/video_tools.py</span> · <span class="tag">ui/video_tools_dialog.py</span></td><td>Cut / trim, split and merge (MP4, WMV and more) with progress + cancel; transcript remapping; adding results to the library.</td></tr>
   <tr><td><span class="tag">core/dictation.py</span></td><td>Voice notes: one-shot mic dictation (review screen) and chunked pause-time capture with live delivery.</td></tr>
   <tr><td><span class="tag">utils/mic_control.py</span></td><td>Device-level mic mute/unmute via Windows CoreAudio (pycaw).</td></tr>
   <tr><td><span class="tag">core/notes.py</span> · <span class="tag">core/ocr.py</span> · <span class="tag">core/exporter.py</span></td><td>Auto note extraction; slide OCR; PDF/Markdown export.</td></tr>

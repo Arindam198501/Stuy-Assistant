@@ -42,6 +42,17 @@ class FloatingIndicator(QWidget):
         s = int(seconds)
         self._time.setText(f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}")
 
+    def set_paused(self, paused: bool) -> None:
+        """Recording paused: steady amber dot + amber clock (no blinking)."""
+        self._dot.set_paused(paused)
+        if paused:
+            self._blink.stop()
+        else:
+            self._blink.start(600)
+        colour = "#e0a030" if paused else "white"
+        self._time.setStyleSheet(
+            f"color: {colour}; font-weight: 600; font-size: 13px;")
+
     # rounded dark pill background
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -65,14 +76,23 @@ class _Dot(QLabel):
         super().__init__()
         self.setFixedSize(14, 14)
         self._on = True
+        self._paused = False
 
     def toggle(self) -> None:
         self._on = not self._on
         self.update()
 
+    def set_paused(self, paused: bool) -> None:
+        self._paused = paused
+        self._on = True
+        self.update()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QColor(224, 49, 49) if self._on else QColor(120, 30, 30))
+        if self._paused:
+            p.setBrush(QColor(224, 160, 48))
+        else:
+            p.setBrush(QColor(224, 49, 49) if self._on else QColor(120, 30, 30))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(1, 1, 12, 12)

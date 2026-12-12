@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional
 
+from .recorder import LIVE_PART_STRIDE
 from .transcriber import Transcriber
 
 
@@ -68,6 +69,10 @@ class LiveTranscriber:
         # System-audio text captured DURING pauses, keyed by chunk index —
         # the echo-filter reference for voice notes (speaker bleed removal).
         self._sys_ref: dict[int, str] = {}
+        # Recording part -> where that part starts on the recorded timeline
+        # (recording pause/resume splits ffmpeg's output into parts whose
+        # chunk numbers restart at part * LIVE_PART_STRIDE).
+        self._part_offsets: dict[int, float] = {0: 0.0}
         self._processed: set[str] = set()
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -80,6 +85,10 @@ class LiveTranscriber:
             self._pause_intervals.append([at_time, None])
         elif self._pause_intervals and self._pause_intervals[-1][1] is None:
             self._pause_intervals[-1][1] = at_time
+
+    def set_part_offset(self, part: int, offset: float) -> None:
+        """Call before recording part ``part`` starts (on resume)."""
+        self._part_offsets[part] = offset
 
     def _in_pause(self, t: float) -> bool:
         for a, b in self._pause_intervals:
@@ -107,13 +116,18 @@ class LiveTranscriber:
             self._thread.join(timeout=10)
 
     # ---- internals ---------------------------------------------------
+    @staticmethod
+    def _chunk_no(p: Path) -> int:
+        return int(p.stem.split("_")[-1])
+
     def _segments(self) -> list[Path]:
-        return sorted(self.segment_dir.glob("live_*.wav"))
+        # Numeric order: as text, part 10's chunks would sort before part 2's.
+        return sorted(self.segment_dir.glob("live_*.wav"), key=self._chunk_no)
 
     def _sys_segments(self) -> list[Path]:
         # Written by LoopbackRecorder with an atomic rename, so every file
         # that exists is complete — no need to skip the newest one.
-        return sorted(self.segment_dir.glob("sys_*.wav"))
+        return sorted(self.segment_dir.glob("sys_*.wav"), key=self._chunk_no)
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -140,8 +154,9 @@ class LiveTranscriber:
         # Route by when this chunk's AUDIO was captured (its midpoint on the
         # recording timeline); fall back to the current flag if no timeline
         # info was provided.
-        index = int(seg.stem.split("_")[-1])
-        base = index * self.segment_seconds
+        index = self._chunk_no(seg)
+        part, n = divmod(index, LIVE_PART_STRIDE)
+        base = self._part_offsets.get(part, 0.0) + n * self.segment_seconds
         if self._pause_intervals:
             paused = self._in_pause(base + self.segment_seconds / 2)
         else:

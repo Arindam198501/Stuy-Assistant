@@ -55,6 +55,7 @@ class LoopbackRecorder:
         self.segment_dir = Path(segment_dir) if segment_dir else None
         self.segment_seconds = max(1, int(segment_seconds))
         self._stop = threading.Event()
+        self._paused = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.failed_reason: Optional[str] = None
 
@@ -63,6 +64,14 @@ class LoopbackRecorder:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+
+    def set_paused(self, paused: bool) -> None:
+        """Recording paused: keep draining the stream but write nothing, so
+        system_audio.wav and the sys_ chunks cover recorded time only."""
+        if paused:
+            self._paused.set()
+        else:
+            self._paused.clear()
 
     def stop(self) -> None:
         self._stop.set()
@@ -117,6 +126,8 @@ class LoopbackRecorder:
             with loop.recorder(samplerate=_SR, channels=1) as rec:
                 while not self._stop.is_set():
                     data = rec.record(numframes=_BLOCK)  # float32 [-1, 1]
+                    if self._paused.is_set():
+                        continue
                     pcm = (np.clip(data.flatten(), -1.0, 1.0)
                            * 32767).astype(np.int16)
                     full.writeframes(pcm.tobytes())

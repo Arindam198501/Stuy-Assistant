@@ -15,7 +15,7 @@ import shutil
 from functools import partial
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView, QFileDialog, QHBoxLayout, QInputDialog, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
@@ -91,11 +91,16 @@ class MainWindow(QWidget):
         self.current_session: Session | None = None
         self._worker: FuncWorker | None = None
         self._burn_worker: FuncWorker | None = None  # 🔥 burn-in, own slot
+        self._rec_pause_worker: FuncWorker | None = None  # pause/resume, own slot
         self._burn_cancel = None
         self._qa_worker: FuncWorker | None = None  # live ask-AI calls
         self._live_buffer: list[str] = []  # timestamped live-transcript lines
 
         self.indicator = FloatingIndicator()
+        # Keeps the floating indicator's clock in step with the recording
+        # (it freezes while the recording is paused).
+        self._indicator_timer = QTimer(self)
+        self._indicator_timer.timeout.connect(self._tick_indicator)
 
         self._build()
         self.record_view.mic_toggle.setChecked(
@@ -182,6 +187,13 @@ class MainWindow(QWidget):
         self.subfile_btn.clicked.connect(self._subtitle_file_or_cancel)
         side.addWidget(self.subfile_btn)
 
+        edit_btn = QPushButton("🎬 Edit videos — cut · split · merge")
+        edit_btn.setToolTip(
+            "Delete or keep portions, split into parts, or merge videos — "
+            "recordings or any file (.mp4, .wmv, .mkv, .mov, .avi…).")
+        edit_btn.clicked.connect(lambda: self._open_video_tools())
+        side.addWidget(edit_btn)
+
         settings_btn = QPushButton("⚙  Settings")
         settings_btn.clicked.connect(self._open_settings)
         side.addWidget(settings_btn)
@@ -219,12 +231,16 @@ class MainWindow(QWidget):
         self.record_view.start_requested.connect(self._start_recording)
         self.record_view.stop_requested.connect(self._stop_recording)
         self.record_view.pause_toggled.connect(self._on_pause_toggled)
+        self.record_view.record_pause_toggled.connect(
+            self._on_record_pause_toggled)
         self.record_view.mic_mute_toggled.connect(self._on_mic_mute)
         self.review_view.dictate_toggled.connect(self._on_dictate_toggled)
         self.ai_panel.ask_requested.connect(self._ask_question)
         self.review_view.regenerate_requested.connect(self._generate_summary)
         self.review_view.subtitles_requested.connect(self._make_subtitles)
         self.review_view.burn_requested.connect(self._burn_or_cancel)
+        self.review_view.edit_video_requested.connect(
+            lambda: self._open_video_tools(self.current_session))
         self.review_view.export_md_requested.connect(partial(self._export, "md"))
         self.review_view.export_pdf_requested.connect(partial(self._export, "pdf"))
         self.review_view.save_requested.connect(self._save_review_edits)
@@ -532,7 +548,10 @@ class MainWindow(QWidget):
             what += ", no transcript"
         self.record_view.set_status(f"Recording…  ({what})")
         self._position_indicator()
+        self.indicator.set_paused(False)
+        self.indicator.set_elapsed(0)
         self.indicator.show()
+        self._indicator_timer.start(500)
         if self.config.get("app.hide_from_recording", True):
             # Re-apply in case Qt recreated a native window since launch.
             exclude_from_capture(self)
@@ -543,7 +562,9 @@ class MainWindow(QWidget):
             return
         self._restore_mic()
         self.record_view.set_recording(False)
+        self._indicator_timer.stop()
         self.indicator.hide()
+        self.indicator.set_paused(False)
         # Do ALL the heavy stop work off the GUI thread: controller.stop()
         # finalises the recording and stops the OCR/live-transcribe workers,
         # then post_process transcribes + extracts notes.
@@ -583,6 +604,55 @@ class MainWindow(QWidget):
         self._show_review(session)
 
     # ---- pause / mute / dictation -----------------------------------------
+    def _tick_indicator(self) -> None:
+        if self.controller:
+            self.indicator.set_elapsed(self.controller.elapsed)
+
+    def _on_record_pause_toggled(self, paused: bool) -> None:
+        """Pause/resume the WHOLE recording (screen, mic, system audio).
+
+        ffmpeg needs about a second to finish or start a recording part, so
+        this runs off the GUI thread; the button stays disabled until done
+        so rapid clicks can't interleave.
+        """
+        controller = self.controller
+        if controller is None:
+            return
+        btn = self.record_view.rec_pause_btn
+        btn.setEnabled(False)
+        self.indicator.set_paused(paused)
+
+        def work(_prog):
+            ok = (controller.pause_recording() if paused
+                  else controller.resume_recording())
+            if not ok:
+                raise RuntimeError("The recording is no longer running.")
+            return ok
+
+        def done(_ok) -> None:
+            self._rec_pause_worker = None
+            if self.controller is controller:
+                btn.setEnabled(True)
+
+        def failed(err: str) -> None:
+            self._rec_pause_worker = None
+            if self.controller is not controller:
+                return  # stopped meanwhile — nothing to revert
+            # Show the state the recorder is actually in.
+            actual = controller.recording_paused
+            self.record_view.revert_rec_pause(actual)
+            self.indicator.set_paused(actual)
+            btn.setEnabled(True)
+            QMessageBox.warning(
+                self, "Couldn't " + ("pause" if paused else "resume")
+                + " the recording", err)
+
+        worker = FuncWorker(work)
+        worker.finished_ok.connect(done)
+        worker.failed.connect(failed)
+        self._rec_pause_worker = worker
+        worker.start()
+
     def _on_pause_toggled(self, paused: bool) -> None:
         if not self.controller:
             return
@@ -721,6 +791,35 @@ class MainWindow(QWidget):
                 "See Settings → LLM provider)"))
         self._qa_worker = worker
         worker.start()
+
+    # ---- 🎬 edit videos (cut / split / merge) -----------------------------
+    def _open_video_tools(self, session: Session | None = None) -> None:
+        from .video_tools_dialog import VideoToolsDialog, session_video
+        if getattr(self, "_video_tools", None) is None:
+            self._video_tools = VideoToolsDialog(
+                self, self.config.sessions_dir, self._library_folder_for)
+            self._video_tools.library_changed.connect(self._on_library_added)
+        video = None
+        if session is not None and session.folder:
+            session = Session.load(Path(session.folder))  # latest transcript
+            video = session_video(session)
+            if video is None:
+                QMessageBox.information(self, "No video",
+                                        "This recording has no video file.")
+                return
+        self._video_tools.open_for(video, session if video else None)
+
+    def _library_folder_for(self, session: Session | None) -> Path:
+        """Where results go in the library: beside the source recording
+        (same folder), else the folder selected in the sidebar."""
+        if session is not None and session.folder:
+            return Path(session.folder).parent
+        return self._selected_folder()
+
+    def _on_library_added(self, session: Session) -> None:
+        self._refresh_tree()
+        if not self.controller:  # don't pull the user off a live recording
+            self._show_review(session)
 
     # ---- summary / export ----------------------------------------------
     def _burn_or_cancel(self) -> None:
@@ -1052,6 +1151,16 @@ class MainWindow(QWidget):
             if self._burn_cancel is not None:
                 self._burn_cancel.set()
             self._burn_worker.wait(15000)  # ffmpeg is stopped, part file removed
+        tools = getattr(self, "_video_tools", None)
+        if tools is not None and tools.busy():
+            ask = QMessageBox.question(
+                self, "Video edit still running",
+                "A video is still being cut/split/merged. Stop it and close? "
+                "(Your originals are not affected.)")
+            if ask != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            tools.cancel_and_wait()
         self._restore_mic()
         if self.controller:
             # Closing mid-recording: still keep the recording AND the live

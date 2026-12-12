@@ -77,6 +77,7 @@ def build_capture_command(
     live_segment_dir: Optional[str] = None,
     live_segment_time: int = 10,
     video: bool = True,
+    live_segment_start: int = 0,
 ) -> list[str]:
     """Return the full ffmpeg argv for recording screen + audio to ``output_path``.
 
@@ -190,6 +191,10 @@ def build_capture_command(
             # Single plain input (no filter_complex): level it here instead.
             cmd += ["-af", "speechnorm"]
         cmd += ["-f", "segment", "-segment_time", str(live_segment_time),
-                "-reset_timestamps", "1",
-                os.path.join(live_segment_dir, "live_%05d.wav")]
+                "-reset_timestamps", "1"]
+        if live_segment_start:
+            # A resumed recording part continues numbering in its own range
+            # so its chunks never overwrite the earlier part's.
+            cmd += ["-segment_start_number", str(live_segment_start)]
+        cmd.append(os.path.join(live_segment_dir, "live_%05d.wav"))
     return cmd

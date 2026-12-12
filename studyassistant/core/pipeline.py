@@ -168,6 +168,41 @@ class RecordingController:
     def add_marker(self, label: str = "Marker", kind: str = "manual") -> Marker:
         return self.markers.add(label=label, kind=kind)
 
+    # ---- recording pause ---------------------------------------------
+    # Unlike a transcription pause (recording continues, transcript skips),
+    # a recording pause captures NOTHING: no screen, mic or system audio. The
+    # paused stretch simply doesn't exist in the saved video, the transcript or
+    # any timestamp — recorder.elapsed freezes, so everything stays aligned.
+    # Blocking (ffmpeg needs ~1s to finish/start a part): call off the GUI thread.
+    @property
+    def recording_paused(self) -> bool:
+        return self.recorder.is_paused
+
+    def pause_recording(self) -> bool:
+        if not self.recorder.pause():
+            return False
+        if self._loopback:
+            self._loopback.set_paused(True)
+        if self._ocr:
+            self._ocr.set_paused(True)
+        return True
+
+    def resume_recording(self) -> bool:
+        if not self.recorder.is_paused:
+            return False
+        # Tell the live transcriber where the next part sits on the recorded
+        # timeline BEFORE its first chunk can appear.
+        if self._live:
+            self._live.set_part_offset(self.recorder.part_count,
+                                       self.recorder.elapsed)
+        if not self.recorder.resume():
+            return False
+        if self._loopback:
+            self._loopback.set_paused(False)
+        if self._ocr:
+            self._ocr.set_paused(False)
+        return True
+
     def set_transcription_paused(self, paused: bool) -> None:
         """Pause/resume live transcription (the recording itself continues).
 

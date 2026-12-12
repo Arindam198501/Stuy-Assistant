@@ -38,6 +38,7 @@ class RecordingView(QWidget):
     start_requested = pyqtSignal(str)   # session title
     stop_requested = pyqtSignal()
     pause_toggled = pyqtSignal(bool)    # True = transcription paused
+    record_pause_toggled = pyqtSignal(bool)  # True = whole recording paused
     mic_mute_toggled = pyqtSignal(bool)  # True = mute mic (mid-recording)
 
     def __init__(self) -> None:
@@ -123,6 +124,15 @@ class RecordingView(QWidget):
             "anything YOU say on the mic is added to your notes instead, and "
             "the paused stretch is left out of the final transcript.")
         self.pause_btn.toggled.connect(self._on_pause_toggled)
+        self.rec_pause_btn = QPushButton("⏸ Pause recording")
+        self.rec_pause_btn.setCheckable(True)
+        self.rec_pause_btn.setEnabled(False)
+        self.rec_pause_btn.setToolTip(
+            "Pause the whole recording — screen video, your mic and system "
+            "audio all stop being captured. The paused stretch is left out of "
+            "the saved video and the transcript entirely; Resume continues "
+            "the same recording.")
+        self.rec_pause_btn.toggled.connect(self._on_rec_pause_toggled)
         self.stop_btn = QPushButton("■ Stop")
         self.stop_btn.setObjectName("Danger")
         self.stop_btn.clicked.connect(self.stop_requested.emit)
@@ -132,9 +142,14 @@ class RecordingView(QWidget):
         controls.addWidget(self.transcript_toggle)
         controls.addStretch(1)
         controls.addWidget(self.start_btn)
-        controls.addWidget(self.pause_btn)
         controls.addWidget(self.stop_btn)
         root.addLayout(controls)
+
+        pauses = QHBoxLayout()
+        pauses.addWidget(self.rec_pause_btn)
+        pauses.addWidget(self.pause_btn)
+        pauses.addStretch(1)
+        root.addLayout(pauses)
 
         self.status = QLabel("Idle")
         self.status.setObjectName("Muted")
@@ -241,9 +256,14 @@ class RecordingView(QWidget):
         self.pause_btn.setEnabled(on and self.transcript_toggle.isChecked())
         if not on and self.pause_btn.isChecked():
             self.pause_btn.setChecked(False)  # reset without leaving it stuck
+        self.rec_pause_btn.setEnabled(on)
+        if not on and self.rec_pause_btn.isChecked():
+            self.rec_pause_btn.setChecked(False)  # stop_btn already disabled:
+        self.show_rec_paused(False)               # resets look, emits nothing
         self.status.setText("Recording…" if on else "Idle")
         if on:
             self._mic_at_start = self.mic_toggle.isChecked()
+            self._status_before_pause = ""
             self.feed.clear()
             self.notes_input.clear()  # fresh notepad for the new session
             # Live transcript arrives in chunks once the first audio segment is
@@ -288,6 +308,44 @@ class RecordingView(QWidget):
                             "▶  Transcription resumed.", self.feed)
             self.feed.scrollToBottom()
             self.pause_toggled.emit(paused)
+
+    def _on_rec_pause_toggled(self, paused: bool) -> None:
+        if not self.stop_btn.isEnabled():
+            return  # programmatic reset after Stop
+        if paused:
+            self._status_before_pause = self.status.text()
+        self.show_rec_paused(paused)
+        QListWidgetItem("⏸  Recording paused — nothing is being captured. "
+                        "Press Resume to continue." if paused else
+                        "▶  Recording resumed.", self.feed)
+        if _at_bottom(self.feed) or paused:
+            self.feed.scrollToBottom()
+        self.record_pause_toggled.emit(paused)
+
+    def show_rec_paused(self, paused: bool) -> None:
+        """Paused/recording look, without emitting anything (also used to
+        revert the UI if MainWindow couldn't pause/resume)."""
+        self.rec_pause_btn.setText("▶ Resume recording" if paused
+                                   else "⏸ Pause recording")
+        self.timer_label.setStyleSheet(
+            "font-size: 22px; font-weight: 700;"
+            + (" color: #e0a030;" if paused else ""))
+        recording = self.stop_btn.isEnabled()
+        # Nothing is captured while paused, so a transcription pause is moot.
+        self.pause_btn.setEnabled(recording and not paused
+                                  and self.transcript_toggle.isChecked())
+        if recording:
+            self.status.setText(
+                "⏸ Recording paused — screen, mic and system audio are not "
+                "being captured" if paused else
+                getattr(self, "_status_before_pause", "") or "Recording…")
+
+    def revert_rec_pause(self, paused: bool) -> None:
+        """Put the button back to ``paused`` without re-triggering it."""
+        self.rec_pause_btn.blockSignals(True)
+        self.rec_pause_btn.setChecked(paused)
+        self.rec_pause_btn.blockSignals(False)
+        self.show_rec_paused(paused)
 
     def append_voice_note(self, text: str) -> None:
         """Add a dictated note (mic speech captured while paused)."""
