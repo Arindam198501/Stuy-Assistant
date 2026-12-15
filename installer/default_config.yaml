@@ -1,0 +1,53 @@
+# Study Assistant — settings for a fresh install.
+# Copied to %LOCALAPPDATA%\StudyAssistant\config.yaml on first run; after that
+# the in-app Settings panel edits that copy.
+app:
+  hide_from_recording: true
+  sessions_dir: ./sessions
+  theme: dark
+  default_export_dir: ''
+recording:
+  screen_video: true
+  transcribe: true
+  capture: screen          # whole screen; pick a single window on the Record page
+  window_title: ''
+  region:
+    x: 0
+    y: 0
+    width: 1920
+    height: 1080
+  fps: 15
+  mic_device: ''           # blank = the app picks this PC's microphone on first run
+  system_audio_capture: loopback   # records whatever plays on the speakers
+  system_audio_device: ''
+  mic_enabled: true
+transcription:
+  engine: whisper
+  language: en
+  whisper:
+    model: medium          # downloaded once (~1.5 GB) on first use; "base"/"small" are faster
+  diarization:
+    enabled: false
+  live_enabled: true
+  live_segment_seconds: 5
+ocr:
+  enabled: true
+  sample_interval: 4
+  slide_change_threshold: 18
+  auto_slide_markers: false
+  min_slide_marker_gap: 20
+  language: eng
+llm:
+  provider: ollama         # local AI: install Ollama + "ollama pull llama3.2"
+  openai:
+    model: gpt-4o
+  anthropic:
+    model: claude-opus-4-8
+  ollama:
+    model: llama3.2
+  temperature: 0.3
+hotkeys:
+  marker: ctrl+m
+  stop_recording: ctrl+shift+s
+subtitles:
+  embed_in_video: true

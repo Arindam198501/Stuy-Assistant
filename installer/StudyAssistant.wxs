@@ -1,0 +1,58 @@
+<!--
+  Windows Installer (MSI) for Study Assistant — WiX Toolset v5.
+  Built by installer\build_installer.ps1; don't build by hand.
+
+  Per-machine install into Program Files (Windows asks for admin approval).
+  User data never lives here: the app keeps it in %LOCALAPPDATA%\StudyAssistant,
+  so uninstall/upgrade never touches recordings. MajorUpgrade means a newer
+  MSI simply replaces an older install.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Study Assistant"
+           Manufacturer="Study Assistant"
+           Version="$(var.Version)"
+           UpgradeCode="ccb5f7a0-8b5d-49ca-b89e-d188307bf5ea"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Study Assistant is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Arindam198501/Stuy-Assistant" />
+
+    <!-- Welcome page (with the notes in license.rtf) → Install → Finish -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Minimal" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Study Assistant" />
+    </StandardDirectory>
+
+    <!-- Every file of the PyInstaller build (exe, Python runtime, Qt, models'
+         runtime, ffmpeg.exe, default_config.yaml). -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.DistDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="Shortcuts" Directory="INSTALLFOLDER">
+      <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
+                Name="Study Assistant" Description="Record, transcribe and summarise meetings"
+                Target="[INSTALLFOLDER]StudyAssistant.exe" WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+      <Shortcut Id="DesktopShortcut" Directory="DesktopFolder"
+                Name="Study Assistant" Description="Record, transcribe and summarise meetings"
+                Target="[INSTALLFOLDER]StudyAssistant.exe" WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+      <RegistryValue Root="HKMU" Key="Software\Study Assistant" Name="installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Study Assistant">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

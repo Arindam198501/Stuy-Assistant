@@ -21,7 +21,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['torch', 'whisper', 'numba', 'llvmlite', 'IPython', 'matplotlib', 'pyinstaller'],
+    # torch/openai-whisper are only an opt-in fallback engine; the default
+    # faster-whisper engine doesn't need them (and they'd add several GB).
+    excludes=['torch', 'whisper', 'pyannote', 'numba', 'llvmlite', 'IPython',
+              'matplotlib', 'pyinstaller', 'tkinter'],
     noarchive=False,
     optimize=0,
 )
@@ -38,6 +41,7 @@ exe = EXE(
     strip=False,
     upx=True,
     console=False,
+    icon='assets/icon.ico',
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

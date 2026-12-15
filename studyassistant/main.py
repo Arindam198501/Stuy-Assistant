@@ -22,9 +22,8 @@ def _install_crash_logging() -> None:
 
     from PyQt6.QtCore import QtMsgType, qInstallMessageHandler
 
-    base = (Path(sys.executable).parent if getattr(sys, "frozen", False)
-            else Path(__file__).resolve().parent.parent)
-    logs = base / "logs"
+    from .config import ROOT
+    logs = ROOT / "logs"  # user data folder: writable even when installed
     logs.mkdir(exist_ok=True)
     logging.basicConfig(
         filename=logs / "app.log", level=logging.INFO, encoding="utf-8",

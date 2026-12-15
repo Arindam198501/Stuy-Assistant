@@ -55,6 +55,29 @@ study-assistant/
 
 ---
 
+## Install on another computer (Windows 10/11, 64-bit)
+
+1. Copy `StudyAssistant-Setup-<version>.msi` to the other PC (USB stick, OneDrive, email…)
+   and double-click it. If Windows SmartScreen says *"Windows protected your PC"*, click
+   **More info → Run anyway** (the installer isn't code-signed).
+2. Click **Install** and approve the Windows admin prompt. You get a Start-menu entry and a
+   desktop icon. ffmpeg is included — nothing else is needed to record and transcribe.
+3. *(Optional, for AI summaries and the AI Prompt)* install [Ollama](https://ollama.com),
+   then run once in a terminal: `ollama pull llama3.2`
+4. Open the app → **⚙ Settings** → check the microphone (it's auto-picked on first run) and
+   press **Test** next to it and next to system audio.
+
+Notes: the first transcription downloads the speech model once (internet needed that one
+time). Recordings, notes and settings live in `%LOCALAPPDATA%\StudyAssistant` — uninstalling
+(Settings → Apps) or installing a newer MSI never deletes them. Slide OCR additionally needs
+Tesseract (see below).
+
+**Building the installer** (on the development PC):
+`powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1 -Version 1.1.0`
+→ `dist\StudyAssistant-Setup-1.1.0.msi`
+
+---
+
 ## Prerequisites (external binaries)
 
 Two native tools are **not** installed by pip and must be on your `PATH`
