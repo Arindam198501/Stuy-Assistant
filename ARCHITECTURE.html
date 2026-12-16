@@ -191,6 +191,22 @@ to the edited timeline (speech in deleted portions dropped, later speech shifted
 new recording can be summarised or asked about immediately. Originals are never changed;
 jobs run in the background with progress and Cancel.</p>
 
+<h3>📘 Study guides (optional, per recording)</h3>
+<p>Only when you click <b>📘 Make study guide…</b> on a recording's page, the app turns it into a
+step-by-step how-to Word document (<span class="tag">export/&lt;title&gt; - Study guide.docx</span>).
+The local LLM is text-only with a small context window, so a long class is handled in parts:</p>
+<ol>
+  <li>The transcript is cut into ~8-minute parts (transcribed first if the recording has no transcript).</li>
+  <li>For each part the LLM (via Ollama's native API, forced-JSON, 8k context) writes a task title, goal, numbered steps — each tied to the transcript time it's demonstrated — and tips. Parts without instructions are skipped.</li>
+  <li>Consecutive parts about the same task are merged; an overview and a "before you start" list are written from the task list.</li>
+  <li>A screenshot is taken from the video a few seconds after each step (perceptual-hash dedupe skips repeated screens; capped per task and overall).</li>
+  <li>python-docx lays it out: overview, prerequisites, contents, then each task with steps, screenshots, tips and rewatch times.</li>
+</ol>
+<p>Runs in the background with progress and Cancel. Measured speed with llama3.2 on a laptop CPU:
+~2.5 minutes per 8-minute part (a 2½-hour class ≈ 50 minutes); with a cloud LLM provider, a few
+minutes. Quality follows the LLM: the local 3B model can pad or generalise steps, and it can't read
+the screenshots — check steps against the video.</p>
+
 <h2>4. How the AI features work (Ollama + llama3.2)</h2>
 <p>One local model — <b>llama3.2, a 3-billion-parameter model served by Ollama at
 <span class="tag">http://localhost:11434</span></b> — powers both AI features. The app keeps the
@@ -310,6 +326,7 @@ cloud LLM.</p>
   <li><b>Engine:</b> faster-whisper — a CTranslate2 re-implementation of OpenAI Whisper, ~5× faster than the original on CPU. Model: <b>base</b> (~74M parameters) quantised to int8.</li>
   <li><b>Live mode:</b> audio is cut into 5-second chunks; each is transcribed as soon as the next begins. Built-in <b>Silero VAD</b> (voice-activity detection) discards silence/noise so quiet stretches don't produce hallucinated text.</li>
   <li><b>Final pass:</b> after Stop, the mic and system tracks are mixed, volume-normalised (speechnorm), and the entire recording is re-transcribed for the authoritative transcript with timestamps. Stretches where transcription was paused are excluded.</li>
+  <li><b>Live vs. final models:</b> the live preview uses the fast <b>base</b> model (<span class="tag">transcription.live_model</span>) because each 5-second chunk must be transcribed in under 5 seconds or the feed falls ever further behind — "medium" takes 8–15 s per chunk on a laptop CPU, which once built a backlog of ~3,800 chunks over a 2½-hour class. The final transcript after Stop uses the accurate configured model. On Stop the live transcriber stops immediately rather than finishing its backlog, and a recording is only marked transcribed once its transcript is saved (closing the app mid-transcription warns first).</li>
   <li><b>Model caching:</b> the Whisper model loads once per app run (pre-loaded in the background at launch) and is shared across recordings — the first live line appears ~7–12s after speech starts.</li>
   <li>Alternative engines (Deepgram / AssemblyAI cloud APIs) are supported in config for faster or diarised transcription.</li>
 </ul>
@@ -336,6 +353,7 @@ cloud LLM.</p>
   <tr><td><span class="tag">core/pipeline.py</span></td><td>Orchestrates a recording session and the post-stop processing.</td></tr>
   <tr><td><span class="tag">core/summarizer.py</span></td><td>LLM provider abstraction (Ollama/OpenAI/Anthropic), summary generation with teaching concepts, Q&amp;A with streaming, model keep-alive.</td></tr>
   <tr><td><span class="tag">core/rag.py</span></td><td>BM25 index over all recordings' transcripts + notes; powers cross-recording retrieval for the AI Prompt and summaries.</td></tr>
+  <tr><td><span class="tag">core/study_guide.py</span></td><td>Opt-in study guide: chunked LLM step extraction, screenshot capture + dedupe, Word (.docx) layout via python-docx.</td></tr>
   <tr><td><span class="tag">core/video_tools.py</span> · <span class="tag">ui/video_tools_dialog.py</span></td><td>Cut / trim, split and merge (MP4, WMV and more) with progress + cancel; transcript remapping; adding results to the library.</td></tr>
   <tr><td><span class="tag">core/dictation.py</span></td><td>Voice notes: one-shot mic dictation (review screen) and chunked pause-time capture with live delivery.</td></tr>
   <tr><td><span class="tag">utils/mic_control.py</span></td><td>Device-level mic mute/unmute via Windows CoreAudio (pycaw).</td></tr>

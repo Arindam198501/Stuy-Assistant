@@ -92,6 +92,8 @@ class MainWindow(QWidget):
         self._worker: FuncWorker | None = None
         self._burn_worker: FuncWorker | None = None  # 🔥 burn-in, own slot
         self._rec_pause_worker: FuncWorker | None = None  # pause/resume, own slot
+        self._guide_worker: FuncWorker | None = None      # 📘 study guide, own slot
+        self._guide_cancel = None
         self._burn_cancel = None
         self._qa_worker: FuncWorker | None = None  # live ask-AI calls
         self._live_buffer: list[str] = []  # timestamped live-transcript lines
@@ -127,20 +129,49 @@ class MainWindow(QWidget):
         # Likewise pre-load the Whisper model so the live transcript starts
         # within seconds of the first recording instead of ~30s in.
         self._preload_transcriber(config)
+        # New PC: make sure the local AI is usable (start it, or offer to
+        # install it — always asking first).
+        QTimer.singleShot(2500, self._check_local_ai)
+
+    def _check_local_ai(self) -> None:
+        from ..core import ai_setup
+        cfg = self.config
+
+        def work(_prog):
+            st = ai_setup.status(cfg)
+            if st == "not_running" and ai_setup.start_ollama(cfg):
+                st = ai_setup.status(cfg)  # installed: just start it, no prompt
+            return st
+
+        worker = FuncWorker(work)
+        worker.finished_ok.connect(self._on_ai_status)
+        self._ai_check_worker = worker
+        worker.start()
+
+    def _on_ai_status(self, st: str) -> None:
+        self._ai_check_worker = None
+        if st in ("ready", "cloud") or self.config.get("app.ai_setup_dismissed", False):
+            return
+        if self.controller:  # never interrupt a recording with a dialog
+            return
+        from .ai_setup_dialog import AISetupDialog
+        AISetupDialog(self, self.config, st, from_startup=True).exec()
 
     @staticmethod
     def _preload_transcriber(config) -> None:
         import threading
 
-        from ..core.transcriber import build_transcriber
+        from ..core.transcriber import build_transcriber, live_model
 
         def load() -> None:
-            try:
-                t = build_transcriber(config)
-                if hasattr(t, "preload"):
-                    t.preload()
-            except Exception:
-                pass  # best effort — the lazy path still works
+            # Live-preview model first: it's needed seconds after Start.
+            for model in dict.fromkeys([live_model(config), None]):
+                try:
+                    t = build_transcriber(config, model)
+                    if hasattr(t, "preload"):
+                        t.preload()
+                except Exception:
+                    pass  # best effort — the lazy path still works
 
         threading.Thread(target=load, daemon=True).start()
 
@@ -241,6 +272,7 @@ class MainWindow(QWidget):
         self.review_view.burn_requested.connect(self._burn_or_cancel)
         self.review_view.edit_video_requested.connect(
             lambda: self._open_video_tools(self.current_session))
+        self.review_view.study_guide_requested.connect(self._study_guide_or_cancel)
         self.review_view.export_md_requested.connect(partial(self._export, "md"))
         self.review_view.export_pdf_requested.connect(partial(self._export, "pdf"))
         self.review_view.save_requested.connect(self._save_review_edits)
@@ -547,6 +579,16 @@ class MainWindow(QWidget):
         if not transcribe:
             what += ", no transcript"
         self.record_view.set_status(f"Recording…  ({what})")
+        self._crash_warned = False
+        if getattr(self.controller, "mic_problem", ""):
+            self.record_view.add_notice(f"⚠  {self.controller.mic_problem}")
+            if self.controller.mic_substitute:
+                # Remember the microphone that works on this PC.
+                self.config.raw["recording"]["mic_device"] = self.controller.mic_substitute
+                self.config.save()
+            else:
+                self.record_view.set_status(
+                    f"Recording…  ({what}) — without your microphone (see the feed)")
         self._position_indicator()
         self.indicator.set_paused(False)
         self.indicator.set_elapsed(0)
@@ -607,6 +649,16 @@ class MainWindow(QWidget):
     def _tick_indicator(self) -> None:
         if self.controller:
             self.indicator.set_elapsed(self.controller.elapsed)
+            # Watchdog: never show "Recording…" while the screen recorder
+            # has actually died (e.g. a device was unplugged).
+            reason = self.controller.recorder.crashed
+            if reason and not getattr(self, "_crash_warned", False):
+                self._crash_warned = True
+                self.record_view.add_notice(
+                    "⚠  The screen recorder stopped unexpectedly — video and "
+                    f"microphone are no longer being captured. ({reason})  "
+                    "Press Stop to keep what was recorded, then Start again.")
+                self.record_view.set_status("⚠ Screen recorder stopped — press Stop")
 
     def _on_record_pause_toggled(self, paused: bool) -> None:
         """Pause/resume the WHOLE recording (screen, mic, system audio).
@@ -787,10 +839,94 @@ class MainWindow(QWidget):
         worker.finished_ok.connect(self.ai_panel.show_answer)
         worker.failed.connect(
             lambda e: self.ai_panel.show_answer(
-                f"(couldn't answer: {e} — is your LLM provider running? "
-                "See Settings → LLM provider)"))
+                f"(couldn't answer: {e} — if the local AI isn't installed or "
+                "running, open ⚙ Settings → 🤖 Set up local AI)"))
         self._qa_worker = worker
         worker.start()
+
+    # ---- 📘 study guide (opt-in, per recording) ----------------------------
+    def _study_guide_or_cancel(self) -> None:
+        if self._guide_worker is not None:
+            if self._guide_cancel is not None:
+                self._guide_cancel.set()
+                self.review_view.set_guide_running(True, "cancelling…")
+            return
+        if not self.current_session or not self.current_session.folder:
+            return
+        from ..core import study_guide as sg
+        session = Session.load(Path(self.current_session.folder))
+        if not session.transcript:
+            msg = (f"“{session.title}” has no transcript yet.\n\nTranscribe it "
+                   "first (this can take a while for long recordings), then "
+                   "write the study guide?")
+        else:
+            mins = sg.estimate_minutes(self.config, session)
+            msg = (f"Make a step-by-step study guide (Word document) from "
+                   f"“{session.title}”?\n\nYour AI reads the transcript part by "
+                   "part and adds screenshots from the video. For this recording "
+                   f"that takes roughly {mins} minute{'s' if mins != 1 else ''} — "
+                   "you can keep using the app meanwhile, and cancel anytime.\n\n"
+                   "It's saved in the recording's export folder.")
+        if QMessageBox.question(self, "Make study guide", msg) != \
+                QMessageBox.StandardButton.Yes:
+            return
+        import threading as _th
+        cfg = self.config
+        cancel = _th.Event()
+        self._guide_cancel = cancel
+
+        def work(prog):
+            sess = session
+            if not sess.transcript:
+                sess, _srt, _emb = make_subtitles(cfg, sess, prog)
+            return sg.make_study_guide(
+                cfg, sess, progress=lambda pct, m: prog(f"{pct}|{m}"),
+                cancel=cancel)
+
+        worker = FuncWorker(work)
+        worker.progress.connect(self._on_guide_progress)
+        worker.finished_ok.connect(self._on_guide_done)
+        worker.failed.connect(self._on_guide_failed)
+        self._guide_worker = worker
+        self.review_view.set_guide_running(True, "starting…")
+        worker.start()
+
+    def _on_guide_progress(self, msg: str) -> None:
+        if self._guide_cancel is not None and self._guide_cancel.is_set():
+            return
+        pct, sep, text = msg.partition("|")
+        status = f"{pct}%" if sep and pct.isdigit() else msg.split(" — ")[0][:40]
+        self.review_view.set_guide_running(True, status)
+        self.review_view.guide_btn.setToolTip(
+            f"{text or msg}\n\nClick to cancel the study guide.")
+
+    def _guide_finished(self) -> None:
+        self._guide_worker = None
+        self._guide_cancel = None
+        self.review_view.set_guide_running(False)
+
+    def _on_guide_done(self, path) -> None:
+        self._guide_finished()
+        box = QMessageBox(self)
+        box.setWindowTitle("Study guide ready")
+        box.setText(f"Your study guide is ready:\n{path}")
+        open_btn = box.addButton("📘 Open it", QMessageBox.ButtonRole.AcceptRole)
+        folder_btn = box.addButton("📂 Show in folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        elif box.clickedButton() is folder_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+    def _on_guide_failed(self, err: str) -> None:
+        cancelled = self._guide_cancel is not None and self._guide_cancel.is_set()
+        self._guide_finished()
+        if cancelled or not err:
+            return
+        QMessageBox.warning(self, "Couldn't make the study guide", err)
 
     # ---- 🎬 edit videos (cut / split / merge) -----------------------------
     def _open_video_tools(self, session: Session | None = None) -> None:
@@ -1140,6 +1276,23 @@ class MainWindow(QWidget):
         self.indicator.move(screen.right() - 170, screen.top() + 20)
 
     def closeEvent(self, event) -> None:
+        running = [w for w in (getattr(self, "_worker", None),
+                               getattr(self, "_guide_worker", None))
+                   if w is not None and w.isRunning()]
+        if running:
+            ask = QMessageBox.question(
+                self, "Still working",
+                "Study Assistant is still processing (transcribing a recording, "
+                "or writing a summary or study guide). Long recordings can take "
+                "a while.\n\n"
+                "If you close now it stops — a recording that was being "
+                "transcribed will show as not transcribed, and you can finish "
+                "it later with 'CC Make subtitles'. Close anyway?")
+            if ask != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            if self._guide_cancel is not None:
+                self._guide_cancel.set()
         if self._burn_worker is not None:
             ask = QMessageBox.question(
                 self, "Burn-in still running",

@@ -21,10 +21,10 @@ from .loopback import LoopbackRecorder
 from .markers import MarkerManager
 from .notes import extract_notes
 from .ocr import OCRResult, ScreenOCRWorker, SlideCapture
-from .recorder import Recorder
+from .recorder import Recorder, RecordingStartError
 from .session import Marker, Session
 from .summarizer import generate_summary
-from .transcriber import apply_diarization, build_transcriber
+from .transcriber import apply_diarization, build_transcriber, live_model
 
 
 class RecordingController:
@@ -122,7 +122,7 @@ class RecordingController:
         if self.live_enabled and live_dir:
             try:
                 self._live = LiveTranscriber(
-                    Path(live_dir), build_transcriber(config),
+                    Path(live_dir), build_transcriber(config, live_model(config)),
                     segment_seconds=seg_secs,
                     language=config.get("transcription.language", "en"),
                     on_text=on_live_text,
@@ -157,7 +157,46 @@ class RecordingController:
 
     # ---- lifecycle ---------------------------------------------------
     def start(self) -> None:
-        self.recorder.start()
+        self.mic_problem = ""
+        self.mic_substitute = ""  # a working mic used instead of the configured one
+        try:
+            self.recorder.start()
+        except RecordingStartError as exc:
+            if not self._has_mic:
+                raise RuntimeError(
+                    "The screen recorder (ffmpeg) couldn't start:\n"
+                    f"{exc.reason}") from exc
+            # Most common cause on a new PC: the chosen microphone doesn't
+            # exist / can't be opened. First try a microphone this PC does
+            # have; failing that, record the screen + system audio anyway
+            # rather than losing the whole recording.
+            from ..config import _guess_microphone
+            other = _guess_microphone()
+            if other and other != self._mic_name:
+                self.recorder.set_mic(other)
+                try:
+                    self.recorder.start()
+                    self.mic_problem = (
+                        f"Couldn't open the microphone “{self._mic_name}”, so "
+                        f"“{other}” is being used instead. You can change it "
+                        "in ⚙ Settings.")
+                    self.mic_substitute = other
+                    self._mic_name = other
+                except RecordingStartError:
+                    pass
+            if not self.recorder.is_recording:
+                self.mic_problem = (
+                    f"Couldn't open the microphone “{self._mic_name}” — "
+                    "recording the screen and system audio without your voice. "
+                    f"Choose your microphone in ⚙ Settings.  (ffmpeg: {exc.reason})")
+                self._has_mic = False
+                self.recorder.drop_mic()
+                try:
+                    self.recorder.start()
+                except RecordingStartError as exc2:
+                    raise RuntimeError(
+                        "The screen recorder (ffmpeg) couldn't start:\n"
+                        f"{exc2.reason}") from exc2
         if self._loopback:
             self._loopback.start()
         if self._ocr:
@@ -273,6 +312,10 @@ class RecordingController:
         if self._live:
             self._live.stop()  # flushes the final audio segment
         self.session.duration = duration
+        # Not transcribed until post_process finishes: if the app is closed
+        # mid-way, the recording must show as untranscribed (so it can be
+        # transcribed later) — not as "transcribed" with an empty transcript.
+        self.session.transcribed = False
         self.session.paused_ranges = list(self.pause_ranges)
         self.session.markers = list(self.markers.markers)
         self.session.language = ("en" if self.config.get(
@@ -409,6 +452,7 @@ def post_process(config, session: Session, ocr_result: OCRResult,
     # 2) transcription
     if has_audio:
         session.transcript = transcribe_audio(config, session, audio_path, say)
+        session.transcribed = True
     else:
         say("No audio track found — skipping transcription.")
 

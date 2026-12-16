@@ -34,6 +34,7 @@ class ReviewView(QWidget):
     subtitles_requested = pyqtSignal()  # CC: make/update subtitles
     burn_requested = pyqtSignal()       # burn subtitles into a video copy
     edit_video_requested = pyqtSignal()  # ✂ cut / split / merge this video
+    study_guide_requested = pyqtSignal()  # 📘 make (or cancel) a study guide
     _copy_done = pyqtSignal(str, str)   # (destination, error) from copy thread
 
     def __init__(self) -> None:
@@ -148,10 +149,18 @@ class ReviewView(QWidget):
         self.md_btn.clicked.connect(self.export_md_requested.emit)
         self.pdf_btn = QPushButton("Export PDF")
         self.pdf_btn.clicked.connect(self.export_pdf_requested.emit)
+        self.guide_btn = QPushButton("📘 Make study guide…")
+        self.guide_btn.setToolTip(
+            "Optional: turn this recording into a step-by-step how-to guide "
+            "(Word document) — tasks, numbered steps with screenshots from the "
+            "video, tips, and times to rewatch. Runs in the background; long "
+            "classes take a while with the local AI.")
+        self.guide_btn.clicked.connect(self.study_guide_requested.emit)
         bar.addWidget(self.gen_btn)
         bar.addWidget(self.save_btn)
         bar.addWidget(self.dictate_btn)
         bar.addStretch(1)
+        bar.addWidget(self.guide_btn)
         bar.addWidget(self.md_btn)
         bar.addWidget(self.pdf_btn)
         root.addLayout(bar)
@@ -188,9 +197,10 @@ class ReviewView(QWidget):
             blocks.append(
                 f"<p><span style='color:#8a8f98'>[{_hms(start)}]</span>{who} "
                 f"{html.escape(text)}</p>")
-        empty = ("<i>Recorded as video only — no transcript yet. Press "
-                 "<b>CC Make subtitles</b> to transcribe it and add subtitles."
-                 "</i>" if not getattr(self.session, "transcribed", True)
+        empty = ("<i>No transcript yet (recorded without one, or transcription "
+                 "was interrupted). Press <b>CC Make subtitles</b> to transcribe "
+                 "it and add subtitles.</i>"
+                 if not getattr(self.session, "transcribed", True)
                  else "<i>No transcript.</i>")
         self.transcript_edit.setHtml("".join(blocks) or empty)
 
@@ -241,6 +251,18 @@ class ReviewView(QWidget):
         text = "\n".join(md)
         self.summary_edit.setPlainText(text)
         self.loaded_summary_text = text
+
+    def set_guide_running(self, running: bool, status: str = "") -> None:
+        """Button shows progress (click = cancel) while a guide is written."""
+        if running:
+            self.guide_btn.setText(f"✖ Cancel guide — {status}" if status
+                                   else "✖ Cancel study guide")
+            self.guide_btn.setToolTip("Writing a study guide. Click to cancel.")
+        else:
+            self.guide_btn.setText("📘 Make study guide…")
+            self.guide_btn.setToolTip(
+                "Optional: turn this recording into a step-by-step how-to "
+                "guide (Word document) with screenshots, tips and rewatch times.")
 
     def _on_dictate(self, on: bool) -> None:
         self.dictate_btn.setText("■ Stop & add note" if on else "🎤 Dictate note")

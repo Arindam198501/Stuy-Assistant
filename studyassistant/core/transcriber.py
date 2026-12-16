@@ -234,7 +234,7 @@ def apply_diarization(segments: list[TranscriptSegment], audio_path: str,
 # --------------------------------------------------------------------------
 # Factory
 # --------------------------------------------------------------------------
-def build_transcriber(config) -> Transcriber:
+def build_transcriber(config, model: str | None = None) -> Transcriber:
     """Construct the configured engine, reading keys from the environment."""
     engine = config.get("transcription.engine", "whisper")
     # Transcript + subtitles always in English: other languages are translated
@@ -252,8 +252,16 @@ def build_transcriber(config) -> Transcriber:
         return AssemblyAITranscriber(key)
     if engine == "openai_whisper":
         # the original torch-based implementation, kept as a fallback
-        return WhisperTranscriber(config.get("transcription.whisper.model", "base"),
+        return WhisperTranscriber(model or config.get("transcription.whisper.model", "base"),
                                   english_output=english)
     # default: local whisper via the fast CTranslate2 backend
-    return FasterWhisperTranscriber(config.get("transcription.whisper.model", "base"),
+    return FasterWhisperTranscriber(model or config.get("transcription.whisper.model", "base"),
                                     english_output=english)
+
+
+def live_model(config) -> str:
+    """Model for the LIVE preview. Each 5-second chunk must be transcribed in
+    under 5 seconds or the feed falls ever further behind; 'medium' takes
+    8-15 s per chunk on a typical laptop CPU. So the live feed uses a fast
+    model, while the final transcript keeps the accurate configured one."""
+    return config.get("transcription.live_model", "base")

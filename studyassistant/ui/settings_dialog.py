@@ -84,6 +84,11 @@ class SettingsDialog(QDialog):
         self.provider.addItems(["openai", "anthropic", "ollama"])
         self.provider.setCurrentText(self.config.get("llm.provider", "openai"))
         form.addRow("LLM provider", self.provider)
+        ai_btn = QPushButton("🤖 Set up local AI (Ollama)…")
+        ai_btn.setToolTip("Download and install Ollama and the AI model on this "
+                          "computer (asks first; about 4 GB), or check it's ready.")
+        ai_btn.clicked.connect(self._open_ai_setup)
+        form.addRow("", ai_btn)
 
         # Hotkeys
         self.marker_hotkey = QLineEdit(self.config.get("hotkeys.marker", "ctrl+m"))
@@ -236,6 +241,13 @@ class SettingsDialog(QDialog):
         status.setWordWrap(True)
         for btn in (self.mic_test_btn, self.sys_test_btn, self.spk_test_btn):
             btn.setEnabled(True)
+
+    def _open_ai_setup(self) -> None:
+        from ..core import ai_setup
+        from .ai_setup_dialog import AISetupDialog
+        if self.provider.currentText() != "ollama":
+            self.config.raw.setdefault("llm", {})["provider"] = "ollama"
+        AISetupDialog(self, self.config, ai_setup.status(self.config)).exec()
 
     def _save(self) -> None:
         c = self.config

@@ -42,9 +42,10 @@ if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
     $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
 }
 wix extension add -g WixToolset.UI.wixext/5.0.2 | Out-Null
+wix extension add -g WixToolset.Util.wixext/5.0.2 | Out-Null
 $msi = Join-Path $root "dist\StudyAssistant-Setup-$Version.msi"
 wix build "$root\installer\StudyAssistant.wxs" -arch x64 `
-    -ext WixToolset.UI.wixext `
+    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
     -d Version=$Version -d "DistDir=$dist" `
     -d "IconFile=$root\assets\icon.ico" -d "LicenseRtf=$root\installer\license.rtf" `
     -o $msi

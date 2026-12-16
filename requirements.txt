@@ -36,6 +36,7 @@ pynput>=1.7
 
 # --- Export ---
 fpdf2>=2.7               # pure-python PDF generation, no native deps
+python-docx>=1.1            # 📘 study guides (Word documents)
 markdown>=3.5            # markdown -> html for the PDF renderer (optional path)
 
 # NOTE: ffmpeg and the Tesseract OCR engine are *external binaries*.

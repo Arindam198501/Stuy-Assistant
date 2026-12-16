@@ -31,6 +31,9 @@ for the summary — and you can avoid even that by using a local model via Ollam
 - **Auto note-taking** — key points, definitions, action items, questions, and on-screen code/formulas (via Tesseract OCR).
 - **AI summary** — overview, section-by-section breakdown tied to timestamps, key concepts, action items, follow-up questions. Editable and re-generatable.
 - **Export** — styled PDF and clean Markdown (Notion/Obsidian-friendly), including the recording file path.
+- **📘 Study guide (optional)** — *Make study guide…* on a recording's page turns a class or workshop into a step-by-step how-to **Word document**: each task with a goal, numbered steps, a screenshot from the video at each step, tips, and the time to rewatch. Only runs when you ask; background with progress + Cancel. With the local llama3.2 it takes ~2.5 min per 8 minutes of recording (a cloud LLM is much faster); check steps against the video.
+- **⏸ Pause recording** — stops capturing screen, mic and system audio until Resume; paused stretches are left out of the video and transcript.
+- **🎬 Edit videos** — delete or keep portions, split, merge (MP4 / WMV and more); results can go into your recordings with the transcript carried over.
 - **Dark mode** + Settings panel for engines, providers, hotkeys and export folder.
 
 ---
@@ -62,10 +65,15 @@ study-assistant/
    **More info → Run anyway** (the installer isn't code-signed).
 2. Click **Install** and approve the Windows admin prompt. You get a Start-menu entry and a
    desktop icon. ffmpeg is included — nothing else is needed to record and transcribe.
-3. *(Optional, for AI summaries and the AI Prompt)* install [Ollama](https://ollama.com),
-   then run once in a terminal: `ollama pull llama3.2`
-4. Open the app → **⚙ Settings** → check the microphone (it's auto-picked on first run) and
-   press **Test** next to it and next to system audio.
+3. Leave **Launch Study Assistant** ticked and click Finish. On first launch the app offers to
+   **download and install the local AI** (Ollama + the llama3.2 model, about 4 GB) — only if
+   you agree; it checks the download is signed by Ollama Inc. before running it, and needs no
+   admin rights. Skip it and do it later from **⚙ Settings → 🤖 Set up local AI**.
+4. Open **⚙ Settings** → check the microphone (it's auto-picked on first run) and press
+   **Test** next to it and next to system audio. If the chosen microphone can't be opened when
+   you record, the app switches to one that works (or records without your voice) and tells
+   you — the screen is always recorded. ffmpeg's messages go to `ffmpeg.log` in the
+   recording's folder.
 
 Notes: the first transcription downloads the speech model once (internet needed that one
 time). Recordings, notes and settings live in `%LOCALAPPDATA%\StudyAssistant` — uninstalling
@@ -73,8 +81,8 @@ time). Recordings, notes and settings live in `%LOCALAPPDATA%\StudyAssistant` �
 Tesseract (see below).
 
 **Building the installer** (on the development PC):
-`powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1 -Version 1.1.0`
-→ `dist\StudyAssistant-Setup-1.1.0.msi`
+`powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1 -Version 1.2.0`
+→ `dist\StudyAssistant-Setup-1.2.0.msi`
 
 ---
 

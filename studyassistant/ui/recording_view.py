@@ -347,6 +347,11 @@ class RecordingView(QWidget):
         self.rec_pause_btn.blockSignals(False)
         self.show_rec_paused(paused)
 
+    def add_notice(self, text: str) -> None:
+        """A warning/info line in the live feed (e.g. microphone fallback)."""
+        QListWidgetItem(text, self.feed)
+        self.feed.scrollToBottom()
+
     def append_voice_note(self, text: str) -> None:
         """Add a dictated note (mic speech captured while paused)."""
         self.notes_input.append(f"🎤 {text}")

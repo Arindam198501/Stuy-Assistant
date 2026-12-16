@@ -30,6 +30,15 @@ from ..utils.platform_ffmpeg import (
 LIVE_PART_STRIDE = 100_000
 
 
+class RecordingStartError(RuntimeError):
+    """ffmpeg exited right after launch (e.g. a microphone that can't be
+    opened). ``reason`` is ffmpeg's own last error line."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class Recorder:
     """Owns the ffmpeg process(es) for one recording."""
 
@@ -67,18 +76,75 @@ class Recorder:
             self._part_path(k), **self._capture_kw,
             live_segment_start=k * LIVE_PART_STRIDE)
 
+    @property
+    def log_path(self) -> Path:
+        """ffmpeg's warnings/errors for this recording (for diagnosing a PC
+        where capture fails)."""
+        return Path(self.output_path).with_name("ffmpeg.log")
+
     def _launch(self) -> None:
         k = len(self._parts)
-        self._cmd = self._command_for(k)
+        cmd = self._command_for(k)
+        # Quiet but not silent: keep warnings/errors in ffmpeg.log.
+        self._cmd = [cmd[0], "-hide_banner", "-nostats", "-loglevel", "warning",
+                     *cmd[1:]]
+        part = Path(self._part_path(k))
+        log = open(self.log_path, "a", encoding="utf-8", errors="replace")
+        log.write(f"\n--- part {k} ---\n")
+        log.flush()
         self._proc = subprocess.Popen(
             self._cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=log,
             creationflags=NO_WINDOW,  # no console pop-up on Start
         )
-        self._parts.append(self._part_path(k))
+        log.close()  # the child keeps its own handle
+        # ffmpeg opens every input (screen, mic, …) BEFORE it creates the
+        # output file — so the file appearing means capture really started,
+        # and an early exit means an input failed (most often a microphone
+        # that doesn't exist or can't be opened on this PC).
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                self._proc = None
+                part.unlink(missing_ok=True)
+                raise RecordingStartError(self._last_error())
+            if part.exists():
+                break
+            time.sleep(0.1)
+        self._parts.append(str(part))
         self._span_start = time.monotonic()
+
+    def _last_error(self) -> str:
+        try:
+            lines = [ln.strip() for ln in self.log_path.read_text(
+                encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+        except OSError:
+            lines = []
+        useful = [ln for ln in lines if not ln.startswith("---")
+                  and "Error opening input files" not in ln]
+        return useful[-1] if useful else "ffmpeg stopped immediately"
+
+    def set_mic(self, mic_device: str) -> None:
+        """Use a different microphone, or none ('') — only before the
+        recording starts (after the first one failed to open)."""
+        with self._lock:
+            if self._parts or self._proc is not None:
+                raise RuntimeError("set_mic() only before the recording starts")
+            self._capture_kw["mic_device"] = mic_device
+            self._cmd = self._command_for(0)
+
+    def drop_mic(self) -> None:
+        self.set_mic("")
+
+    @property
+    def crashed(self) -> Optional[str]:
+        """ffmpeg's error if it died while it should be recording, else None."""
+        proc = self._proc
+        if proc is not None and proc.poll() is not None:
+            return self._last_error()
+        return None
 
     def _close_open_part(self) -> None:
         """Gracefully end the running ffmpeg and bank its recorded time."""
@@ -149,7 +215,7 @@ class Recorder:
         with self._lock:
             if self._parts or self._finished:
                 return
-            self._launch()
+            self._launch()  # raises RecordingStartError if ffmpeg can't start
 
     def pause(self) -> bool:
         """Stop capturing; the time until resume() is left out entirely."""

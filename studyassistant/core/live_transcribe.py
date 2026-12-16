@@ -145,6 +145,10 @@ class LiveTranscriber:
         # skip it. Loopback (sys_) segments are always complete.
         ready = self._sys_segments() + (segs if final else segs[:-1])
         for seg in ready:
+            # Stop means stop: a backlog of thousands of chunks must not keep
+            # the CPU busy (it starved the final transcription of a long class).
+            if self._stop.is_set():
+                return
             if seg.name in self._processed:
                 continue
             self._processed.add(seg.name)
